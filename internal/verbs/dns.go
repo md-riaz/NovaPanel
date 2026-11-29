@@ -161,23 +161,18 @@ func dnsVerify(ctx context.Context, a *agent.Agent, args any) (any, error) {
 			if err != nil {
 				return nil, rpc.Errf("agent_error", "DNS unavailable")
 			}
-			records, e := a.Store.DNSRecordsInZone(ctx, z.ID)
-			if e != nil {
+			p, err := (dnsState{a}).provider(ctx, z)
+			if err != nil {
 				return nil, rpc.Errf("agent_error", "DNS unavailable")
 			}
-			for _, r := range records {
-				if r.Name == v.Domain && r.Proxied && (r.Type == "A" || r.Type == "AAAA" || r.Type == "CNAME") {
-					p, e := (dnsState{a}).provider(ctx, z)
-					if e != nil {
-						return nil, rpc.Errf("agent_error", "DNS unavailable")
-					}
-					points, e := p.Verify(ctx, v.Domain)
-					if e != nil {
-						return nil, rpc.Errf("agent_error", "DNS verification unavailable")
-					}
-					return dnsVerifyReply{points, "provider"}, nil
-				}
+			points, err := p.Verify(ctx, v.Domain)
+			if err != nil {
+				return nil, rpc.Errf("agent_error", "DNS verification unavailable")
 			}
+			if points {
+				return dnsVerifyReply{true, "provider"}, nil
+			}
+			break // the longest configured zone is authoritative for this domain
 		}
 	}
 	if a.Cfg.PublicIP == "" {
