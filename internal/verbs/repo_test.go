@@ -123,6 +123,42 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	if !strings.Contains(string(claimBytes), runner.password) {
 		t.Fatalf("claim omitted password: %s", claimBytes)
 	}
+	for _, tc := range []struct {
+		name, kind, location, creds, wanted, other string
+	}{
+		{"s3-store", "s3", "s3:https://s3.example/bucket", `"creds":{"aws_access_key_id":"access","aws_secret_access_key":"secret"}`, "s3", "sftp"},
+		{"sftp-store", "sftp", "sftp:backup@host:/repo", `"creds":{"ssh_key":"PRIVATE KEY DATA"}`, "sftp", "s3"},
+	} {
+		args := `{"name":"` + tc.name + `","kind":"` + tc.kind + `","location":"` + tc.location + `",` + tc.creds + `}`
+		created := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.create", Args: json.RawMessage(args)})
+		if !created.OK {
+			t.Fatalf("%s admission: %+v", tc.kind, created)
+		}
+		queuedRepo := created.Data.(jobs.EnqueueResult)
+		repoJob, err := s.StartJob(ctx, queuedRepo.Job.ID, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = server.ExecuteJob(ctx, &repoJob); err != nil {
+			t.Fatalf("%s init: %v", tc.kind, err)
+		}
+		var repoResult map[string]string
+		if err = json.Unmarshal(repoJob.Result, &repoResult); err != nil {
+			t.Fatal(err)
+		}
+		for _, secretKind := range []string{tc.wanted, tc.other} {
+			var count int
+			err = s.Tx(ctx, func(tx *sql.Tx) error {
+				return tx.QueryRowContext(ctx, `SELECT count(*) FROM secrets WHERE name=?`, "repo:"+repoResult["repo_id"]+":"+secretKind).Scan(&count)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (secretKind == tc.wanted && count != 1) || (secretKind == tc.other && count != 0) {
+				t.Fatalf("%s credential sealed as %s: count=%d", tc.kind, secretKind, count)
+			}
+		}
+	}
 	list := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.list", Args: json.RawMessage(`{}`)})
 	if !list.OK {
 		t.Fatalf("list: %+v", list)

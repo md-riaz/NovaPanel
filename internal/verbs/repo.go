@@ -123,7 +123,13 @@ func repoCreate(ctx context.Context, a *agent.Agent, args any) (any, error) {
 		}
 	}
 	res, e := a.Jobs.EnqueueSealedWithReservation(ctx, "repo.create", jarg, "repo:"+rid, func(c context.Context, tx *sql.Tx, j *store.Job) error {
-		return a.Store.ReserveRepoTx(c, tx, store.Repo{ID: rid, Name: v.Name, Kind: v.Kind, Location: v.Location, Role: v.Role, Created: a.Now()}, j, sealed.Nonce, sealed.Ciphertext, credSeal.Nonce, credSeal.Ciphertext, nil, nil)
+		var s3Nonce, s3Cipher, sftpNonce, sftpCipher []byte
+		if v.Kind == "s3" {
+			s3Nonce, s3Cipher = credSeal.Nonce, credSeal.Ciphertext
+		} else if v.Kind == "sftp" {
+			sftpNonce, sftpCipher = credSeal.Nonce, credSeal.Ciphertext
+		}
+		return a.Store.ReserveRepoTx(c, tx, store.Repo{ID: rid, Name: v.Name, Kind: v.Kind, Location: v.Location, Role: v.Role, Created: a.Now()}, j, sealed.Nonce, sealed.Ciphertext, s3Nonce, s3Cipher, sftpNonce, sftpCipher)
 	})
 	clear([]byte(pw))
 	if errors.Is(e, store.ErrSiteConflict) {
