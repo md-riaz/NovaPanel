@@ -89,13 +89,11 @@ func Check(root string) []string {
 						continue
 					}
 					key, ok := kv.Key.(*ast.Ident)
-					if !ok || (key.Name != "Run" && key.Name != "Exec" && key.Name != "ValidateRecovery" && key.Name != "Recover") {
+					if !ok || (key.Name != "Run" && key.Name != "Exec") {
 						continue
 					}
 					if id, ok := kv.Value.(*ast.Ident); ok {
 						references[filepath.Dir(path)+"/"+id.Name]++
-					} else if sel, ok := kv.Value.(*ast.SelectorExpr); ok {
-						references[filepath.Dir(path)+"/"+sel.Sel.Name]++
 					}
 				}
 			}
