@@ -3,6 +3,7 @@ package agent
 
 import (
 	"context"
+	"net"
 	"novapanel/internal/audit"
 	"novapanel/internal/auth"
 	"novapanel/internal/config"
@@ -40,6 +41,7 @@ func (realClock) Now() int64 { return time.Now().UnixMilli() }
 
 type Agent struct {
 	ProbeDNS             func(context.Context, string, []string) (map[string]string, error)
+	ResolveDNS           func(context.Context, string) ([]string, error)
 	DNSProvider          func(string, map[string]string) dns.Provider
 	UploadsMu            sync.Mutex
 	mutationsBlocked     atomic.Bool
@@ -82,7 +84,17 @@ func (a *Agent) TLSBlocksMutation(ctx context.Context) (bool, error) {
 
 func NewWithDependencies(cfg config.Config, runner exec.Runner, v *validate.V) *Agent {
 	c := realClock{}
-	a := &Agent{Cfg: cfg, Exec: runner, Validate: v, Clock: c, Started: c.Now(), ProbeDNS: cloudflare.Probe, DNSProvider: func(token string, zones map[string]string) dns.Provider { return cloudflare.New(token, zones) },
+	a := &Agent{Cfg: cfg, Exec: runner, Validate: v, Clock: c, Started: c.Now(), ProbeDNS: cloudflare.Probe, ResolveDNS: func(ctx context.Context, domain string) ([]string, error) {
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, domain)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]string, 0, len(ips))
+		for _, ip := range ips {
+			out = append(out, ip.IP.String())
+		}
+		return out, nil
+	}, DNSProvider: func(token string, zones map[string]string) dns.Provider { return cloudflare.New(token, zones) },
 		ProvisionSite: func(ctx context.Context, name, siteID string) error {
 			return platform.EnsureSite(ctx, runner, cfg.SitesRoot, cfg.ACMEWebroot, cfg.LogDir, name, siteID)
 		},

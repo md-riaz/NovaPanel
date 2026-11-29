@@ -31,6 +31,21 @@ func TestDNSValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestDNSVerifyResolver(t *testing.T) {
+	a := &agent.Agent{ResolveDNS: func(context.Context, string) ([]string, error) { return []string{"192.0.2.4", "2001:db8::1"}, nil }}
+	if _, err := dnsVerify(context.Background(), a, &dnsVerifyArgs{Domain: "Bad.Example"}); err == nil {
+		t.Fatal("accepted invalid domain")
+	}
+	if _, err := dnsVerify(context.Background(), a, &dnsVerifyArgs{Domain: "example.com"}); err == nil {
+		t.Fatal("accepted missing public_ip")
+	}
+	a.Cfg.PublicIP = "192.0.2.4"
+	got, err := dnsVerify(context.Background(), a, &dnsVerifyArgs{Domain: "example.com"})
+	if err != nil || got.(dnsVerifyReply) != (dnsVerifyReply{true, "resolver"}) {
+		t.Fatalf("verify: %#v %v", got, err)
+	}
+}
 func TestDNSCRUDAndSweep(t *testing.T) {
 	ctx := context.Background()
 	s, err := store.Open(":memory:")
