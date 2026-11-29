@@ -267,7 +267,7 @@ func Unpack(r io.Reader, dir string, a Artifact) error {
 			return fmt.Errorf("unexpected archive path")
 		}
 		base := parts[len(parts)-1]
-		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+		if hdr.Typeflag != tar.TypeReg {
 			return fmt.Errorf("non-regular archive entry")
 		}
 		if seen[base] {
@@ -334,7 +334,7 @@ func Apply(ctx context.Context, base string, m *Manifest, client *http.Client, r
 		return err
 	}
 	current := filepath.Join(base, "current")
-	prior, err := os.Readlink(current)
+	_, err = os.Readlink(current)
 	if err != nil {
 		return rpcerr.Errf("precondition_failed", "no current version to roll back to")
 	}
@@ -348,7 +348,7 @@ func Apply(ctx context.Context, base string, m *Manifest, client *http.Client, r
 	if st, e := os.Stat(resolved); e != nil || !st.IsDir() {
 		return rpcerr.Errf("precondition_failed", "current update target is not a directory")
 	}
-	prior = resolved
+	prior := resolved
 	staging, err := os.MkdirTemp(base, ".update-stage-")
 	if err != nil {
 		return err
