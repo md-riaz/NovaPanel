@@ -3,7 +3,9 @@ package restic
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -20,6 +22,120 @@ type fakeRunner struct {
 	passwordFile  string
 	passwordMode  os.FileMode
 	passwordValue string
+}
+
+type scriptedRunner struct {
+	codes []int
+	args  [][]string
+	envs  [][]string
+}
+
+func (s *scriptedRunner) Run(_ context.Context, _ string, args []string, o exec.RunOpts) ([]byte, []byte, int, error) {
+	s.args = append(s.args, append([]string(nil), args...))
+	s.envs = append(s.envs, append([]string(nil), o.Env...))
+	i := len(s.args) - 1
+	code := 0
+	if i < len(s.codes) {
+		code = s.codes[i]
+	}
+	out := []byte(`{"message_type":"summary","snapshot_id":"snap1","total_bytes_processed":123}`)
+	if code != 0 {
+		return nil, nil, code, fmt.Errorf("exit %d", code)
+	}
+	return out, nil, 0, nil
+}
+
+func TestBackupDBStreamCommandFailureLockRetryAndSecrets(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		codes     []int
+		wantCalls int
+		wantErr   bool
+	}{{"dump_failure", []int{3}, 1, true}, {"stale_lock_once", []int{11, 0, 0}, 3, false}, {"second_lock_failure", []int{11, 0, 11}, 3, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &scriptedRunner{codes: tc.codes}
+			c := New(r)
+			c.TempDir = t.TempDir()
+			sid, _, err := c.BackupDBStream(context.Background(), Repo{Kind: "local", Location: "/repo"}, "pw-secret", Credentials{}, "db_name", "panel")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err=%v", err)
+			}
+			if len(r.args) != tc.wantCalls {
+				t.Fatalf("calls=%d want=%d", len(r.args), tc.wantCalls)
+			}
+			joined := fmt.Sprint(r.args)
+			for _, want := range []string{"--stdin-from-command", "mysqldump", "--single-transaction", "--routines", "--triggers", "--events", "db_name"} {
+				if !strings.Contains(joined, want) {
+					t.Errorf("missing %q in %s", want, joined)
+				}
+			}
+			for _, argv := range r.args {
+				for i, arg := range argv {
+					if arg == "pw-secret" {
+						t.Errorf("password appeared in argv")
+					}
+					if arg == "--" {
+						for _, dumpArg := range argv[i+1:] {
+							if dumpArg == "--host" || dumpArg == "-p" {
+								t.Errorf("forbidden mysqldump arg %q", dumpArg)
+							}
+						}
+						break
+					}
+				}
+			}
+			if tc.wantErr && len(r.args) == 1 && sid != "" {
+				t.Fatal("failed dump returned snapshot")
+			}
+			if tc.name == "stale_lock_once" && r.args[1][len(r.args[1])-1] != "unlock" {
+				t.Fatal("did not unlock after stale lock")
+			}
+		})
+	}
+}
+
+func TestBackupPathResultJSONSummary(t *testing.T) {
+	r := &scriptedRunner{}
+	c := New(r)
+	c.TempDir = t.TempDir()
+	id, bytes, err := c.BackupPath(context.Background(), Repo{Kind: "local", Location: "/repo"}, "pw", Credentials{}, "/srv/site", []string{"site:test"}, "panel")
+	if err != nil || id != "snap1" || bytes != 123 {
+		t.Fatalf("%q %d %v", id, bytes, err)
+	}
+}
+
+type verifyRunner struct{ calls [][]string }
+
+func (v *verifyRunner) Run(_ context.Context, _ string, args []string, _ exec.RunOpts) ([]byte, []byte, int, error) {
+	v.calls = append(v.calls, append([]string(nil), args...))
+	if len(args) > 2 && args[2] == "snapshots" {
+		return []byte(`[{"id":"snap","paths":["/restore.txt"]}]`), nil, 0, nil
+	}
+	for i, arg := range args {
+		if arg == "restore" {
+			for n, a := range args {
+				if a == "--target" {
+					return nil, nil, 0, os.WriteFile(filepath.Join(args[n+1], "restore.txt"), []byte("data"), 0600)
+				}
+			}
+			_ = i
+		}
+	}
+	return nil, nil, 0, nil
+}
+func TestVerifyRunsStructuralSubsetAndRestoreComparison(t *testing.T) {
+	r := &verifyRunner{}
+	c := New(r)
+	c.TempDir = t.TempDir()
+	if err := c.Verify(context.Background(), Repo{Kind: "local", Location: "/repo"}, "pw", Credentials{}, "read-data", 4); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 4 {
+		t.Fatalf("expected check, subset, snapshots, restore; got %d", len(r.calls))
+	}
+	if r.calls[0][2] != "check" || r.calls[1][2] != "check" || r.calls[1][3] != "--read-data-subset" || r.calls[1][4] != "5/7" || r.calls[3][2] != "restore" {
+		t.Fatalf("unexpected verify argv: %#v", r.calls)
+	}
 }
 
 func (f *fakeRunner) Run(_ context.Context, _ string, args []string, o exec.RunOpts) ([]byte, []byte, int, error) {

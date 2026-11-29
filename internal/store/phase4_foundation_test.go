@@ -68,8 +68,8 @@ func TestPhase4ProductionMigration(t *testing.T) {
 			s.Close()
 		}
 	}()
-	if n := phase4Count(t, s.db.raw, "SELECT count(*) FROM schema_migrations"); n != 20 {
-		t.Fatalf("want twenty production migrations, got %d", n)
+	if n := phase4Count(t, s.db.raw, "SELECT count(*) FROM schema_migrations"); n != 21 {
+		t.Fatalf("want twenty-one production migrations, got %d", n)
 	}
 	phase4JournalKinds(t, s)
 	var recordedHash string

@@ -12,6 +12,14 @@ type Repo struct {
 	Created                        int64
 }
 
+type RepoSecret struct{ Nonce, Ciphertext []byte }
+
+func (s *Store) RepoSecret(ctx context.Context, repoID, key string) (RepoSecret, error) {
+	var v RepoSecret
+	err := s.db.QueryRowContext(ctx, `SELECT nonce,ciphertext FROM secrets WHERE name=?`, `repo:`+repoID+`:`+key).Scan(&v.Nonce, &v.Ciphertext)
+	return v, err
+}
+
 func (s *Store) ReserveRepoTx(ctx context.Context, tx *sql.Tx, repo Repo, job *Job, passwordNonce, passwordCipher []byte, s3Nonce, s3Cipher, sftpNonce, sftpCipher []byte) error {
 	if repo.ID == "" || repo.Name == "" || job == nil || len(passwordNonce) == 0 || len(passwordCipher) == 0 {
 		return errors.New("invalid repo reservation")
