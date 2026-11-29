@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"github.com/go-acme/lego/v4/challenge/dns01"
 	"net/http"
 	"novapanel/internal/acme"
 	"strings"
@@ -214,13 +215,16 @@ func (s sslACMEState) renewalEnvironment(site store.Site, ds []store.Domain) (bo
 	return primary.CertStaging, nil
 }
 func sslIssueExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
-	return (acmeExecutor{a}).execute(ctx, j, "ssl.issue", nil)
+	return (acmeExecutor{a: a}).execute(ctx, j, "ssl.issue", nil)
 }
 func sslRenewExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
-	return (acmeExecutor{a}).execute(ctx, j, "ssl.renew", nil)
+	return (acmeExecutor{a: a}).execute(ctx, j, "ssl.renew", nil)
 }
 
-type acmeExecutor struct{ a *agent.Agent }
+type acmeExecutor struct {
+	a                   *agent.Agent
+	dnsChallengeOptions []dns01.ChallengeOption
+}
 
 func (x acmeExecutor) execute(ctx context.Context, j *jobs.Job, verb string, transport *http.Client) (result error) {
 	defer func() {
@@ -317,13 +321,12 @@ func (x acmeExecutor) execute(ctx context.Context, j *jobs.Job, verb string, tra
 			if zoneErr != nil {
 				return nil, rpc.Errf("interrupted", "DNS provider unavailable")
 			}
-			names = append(names, "*."+primary)
 		}
 		root, err := acme.EnsureSiteWebroot(a.Cfg.ACMEWebroot, site.Name)
 		if err != nil {
 			return nil, err
 		}
-		client, err := acme.NewPersisted(ctx, a.Store, acme.Config{Environment: env, Directory: directory, Email: a.Cfg.ACMEEmail, Sealer: a.Secret, TermsOfServiceAgreed: true, HTTPClient: transport, DNSProvider: dnsProvider}, a.Now)
+		client, err := acme.NewPersisted(ctx, a.Store, acme.Config{Environment: env, Directory: directory, Email: a.Cfg.ACMEEmail, Sealer: a.Secret, TermsOfServiceAgreed: true, HTTPClient: transport, DNSProvider: dnsProvider, DNSChallengeOptions: x.dnsChallengeOptions}, a.Now)
 		if err != nil {
 			return nil, err
 		}
