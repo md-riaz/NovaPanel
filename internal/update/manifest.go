@@ -2,19 +2,24 @@ package update
 
 import (
 	"archive/tar"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	"novapanel/internal/rpcerr"
 )
@@ -57,16 +62,56 @@ func VerifyManifest(pub ed25519.PublicKey, raw []byte, signature string) (*Manif
 	if json.Unmarshal(raw, &m) != nil {
 		return nil, rpcerr.Errf("invalid_argument", "invalid update manifest")
 	}
-	if !semver.MatchString(m.Version) {
+	if !validVersion(m.Version) {
 		return nil, rpcerr.Errf("invalid_argument", "invalid update version")
 	}
 	for _, a := range m.Artifacts {
 		if a.OS == runtime.GOOS && a.Arch == runtime.GOARCH {
+			u, e := url.Parse(a.URL)
+			if e != nil || u.Scheme != "https" || u.Host == "" || a.Size <= 0 || len(a.SHA256) != 64 {
+				return nil, rpcerr.Errf("invalid_argument", "invalid update artifact")
+			}
+			if _, e = hex.DecodeString(a.SHA256); e != nil {
+				return nil, rpcerr.Errf("invalid_argument", "invalid update artifact")
+			}
 			m.Artifact = a
 			return &m, nil
 		}
 	}
 	return nil, rpcerr.Errf("unsupported", "no update for this platform")
+}
+
+func Fetch(ctx context.Context, manifestURL string, client *http.Client) ([]byte, string, error) {
+	u, err := url.Parse(manifestURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return nil, "", rpcerr.Errf("invalid_argument", "invalid manifest URL")
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	get := func(target string) ([]byte, error) {
+		req, e := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if e != nil {
+			return nil, e
+		}
+		resp, e := client.Do(req)
+		if e != nil {
+			return nil, e
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("update server returned %s", resp.Status)
+		}
+		return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	}
+	manifest, err := get(manifestURL)
+	if err != nil {
+		return nil, "", err
+	}
+	sigURL := *u
+	sigURL.Path += ".sig"
+	sig, err := get(sigURL.String())
+	return manifest, string(sig), err
 }
 
 func Check(raw []byte, sig, installed string) (*Manifest, error) {
@@ -81,22 +126,44 @@ func Check(raw []byte, sig, installed string) (*Manifest, error) {
 	if prerelease(m.Version) {
 		return nil, rpcerr.Errf("precondition_failed", "stable updates cannot be prereleases")
 	}
-	if installed != "dev" && semver.MatchString(installed) && compare(m.Version, installed) <= 0 {
+	if installed != "dev" && validVersion(installed) && compare(m.Version, installed) <= 0 {
 		return nil, rpcerr.Errf("precondition_failed", "update is not newer than installed version")
 	}
 	return m, nil
+}
+func validVersion(v string) bool {
+	x := semver.FindStringSubmatch(v)
+	if x == nil {
+		return false
+	}
+	if strings.Contains(v, "+") {
+		meta := strings.SplitN(v, "+", 2)[1]
+		for _, p := range strings.Split(meta, ".") {
+			if p == "" {
+				return false
+			}
+		}
+	}
+	if x[4] != "" {
+		for _, p := range strings.Split(x[4], ".") {
+			if p == "" {
+				return false
+			}
+			if len(p) > 1 && p[0] == '0' && digits(p) {
+				return false
+			}
+		}
+	}
+	return true
 }
 func prerelease(v string) bool { x := semver.FindStringSubmatch(v); return x == nil || x[4] != "" }
 func compare(a, b string) int {
 	x, y := semver.FindStringSubmatch(a), semver.FindStringSubmatch(b)
 	for i := 1; i <= 3; i++ {
-		var n, m uint64
-		fmt.Sscan(x[i], &n)
-		fmt.Sscan(y[i], &m)
-		if n < m {
+		if cmpNumeric(x[i], y[i]) < 0 {
 			return -1
 		}
-		if n > m {
+		if cmpNumeric(x[i], y[i]) > 0 {
 			return 1
 		}
 	}
@@ -109,10 +176,52 @@ func compare(a, b string) int {
 	if y[4] == "" {
 		return -1
 	}
-	if x[4] < y[4] {
+	xp, yp := strings.Split(x[4], "."), strings.Split(y[4], ".")
+	for i := 0; i < len(xp) && i < len(yp); i++ {
+		if xp[i] == yp[i] {
+			continue
+		}
+		xd, yd := digits(xp[i]), digits(yp[i])
+		switch {
+		case xd && yd:
+			return cmpNumeric(xp[i], yp[i])
+		case xd:
+			return -1
+		case yd:
+			return 1
+		case xp[i] < yp[i]:
+			return -1
+		default:
+			return 1
+		}
+	}
+	if len(xp) < len(yp) {
 		return -1
 	}
-	return 1
+	if len(xp) > len(yp) {
+		return 1
+	}
+	return 0
+}
+func cmpNumeric(a, b string) int {
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return strings.Compare(a, b)
+}
+func digits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // Unpack verifies the signed artifact digest and safely writes only the three executables.
@@ -165,7 +274,7 @@ func Unpack(r io.Reader, dir string, a Artifact) error {
 			return fmt.Errorf("duplicate archive entry")
 		}
 		seen[base] = true
-		dst := filepath.Join(dir, filepath.FromSlash(clean))
+		dst := filepath.Join(dir, base)
 		if err = os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 			return err
 		}
@@ -188,4 +297,266 @@ func Unpack(r io.Reader, dir string, a Artifact) error {
 		}
 	}
 	return nil
+}
+
+// Apply downloads the signed artifact, stages it, and commits by atomically replacing current.
+func Apply(ctx context.Context, base string, m *Manifest, client *http.Client, restart func(context.Context) error, health func(context.Context) error) error {
+	if m == nil || m.Version == "" || m.Artifact.URL == "" {
+		return rpcerr.Errf("invalid_argument", "incomplete update manifest")
+	}
+	u, err := url.Parse(m.Artifact.URL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || m.Artifact.Size <= 0 || len(m.Artifact.SHA256) != 64 {
+		return rpcerr.Errf("invalid_argument", "invalid update artifact")
+	}
+	if _, err = hex.DecodeString(m.Artifact.SHA256); err != nil {
+		return rpcerr.Errf("invalid_argument", "invalid update artifact")
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	base, err = filepath.Abs(base)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.Artifact.URL, nil)
+	if err != nil {
+		return rpcerr.Errf("invalid_argument", "invalid artifact URL")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("update download returned %s", resp.Status)
+	}
+	if err = os.MkdirAll(base, 0755); err != nil {
+		return err
+	}
+	current := filepath.Join(base, "current")
+	prior, err := os.Readlink(current)
+	if err != nil {
+		return rpcerr.Errf("precondition_failed", "no current version to roll back to")
+	}
+	resolved, err := filepath.EvalSymlinks(current)
+	if err != nil {
+		return err
+	}
+	if !within(base, resolved) {
+		return rpcerr.Errf("precondition_failed", "current update target is outside install directory")
+	}
+	if st, e := os.Stat(resolved); e != nil || !st.IsDir() {
+		return rpcerr.Errf("precondition_failed", "current update target is not a directory")
+	}
+	prior = resolved
+	staging, err := os.MkdirTemp(base, ".update-stage-")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if staging != "" {
+			_ = os.RemoveAll(staging)
+		}
+	}()
+	if err = Unpack(resp.Body, staging, m.Artifact); err != nil {
+		return err
+	}
+	versionDir := filepath.Join(base, m.Version)
+	if _, err = os.Lstat(versionDir); err == nil {
+		return rpcerr.Errf("conflict", "version directory already exists")
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err = writeJournal(base, prior, m.Version); err != nil {
+		return err
+	}
+	if err = os.Rename(staging, versionDir); err != nil {
+		return err
+	}
+	staging = ""
+	if err = swap(current, versionDir); err != nil {
+		return err
+	}
+	if err = restart(ctx); err == nil {
+		err = health(ctx)
+	}
+	if err != nil {
+		rollbackErr := swap(current, prior)
+		restartErr := restart(ctx)
+		return errors.Join(err, rollbackErr, restartErr)
+	}
+	return os.Remove(filepath.Join(base, ".update-state"))
+}
+
+// Recover completes health validation for a swapped update, or restores the retained version.
+func Recover(ctx context.Context, base string, restart func(context.Context) error, health func(context.Context) error) error {
+	base, err := filepath.Abs(base)
+	if err != nil {
+		return err
+	}
+	prior, target, err := readJournal(base)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if target == "" || filepath.Base(target) != target || !validVersion(target) {
+		return fmt.Errorf("invalid update recovery target")
+	}
+	if prior != "" && !within(base, prior) {
+		return fmt.Errorf("invalid update recovery previous target")
+	}
+	if prior != "" {
+		resolvedPrior, e := filepath.EvalSymlinks(prior)
+		if e != nil || !within(base, resolvedPrior) {
+			return fmt.Errorf("invalid update recovery previous target")
+		}
+		st, e := os.Stat(resolvedPrior)
+		if e != nil || !st.IsDir() {
+			return fmt.Errorf("invalid update recovery previous target")
+		}
+		prior = resolvedPrior
+	}
+	current := filepath.Join(base, "current")
+	resolved, e := filepath.EvalSymlinks(current)
+	if e != nil && !os.IsNotExist(e) {
+		return e
+	}
+	targetPath := filepath.Join(base, target)
+	if e == nil {
+		st, se := os.Stat(resolved)
+		if se != nil || !st.IsDir() {
+			return fmt.Errorf("invalid update recovery current target")
+		}
+	}
+	if e != nil || resolved != targetPath && resolved != prior {
+		if prior == "" {
+			return fmt.Errorf("unexpected update recovery target")
+		}
+		if e = swap(current, prior); e != nil {
+			return e
+		}
+		resolved = prior
+	}
+	err = health(ctx)
+	if err != nil {
+		if prior != "" {
+			if e := swap(current, prior); e != nil {
+				return errors.Join(err, e)
+			}
+		} else {
+			return err
+		}
+		if e := restart(ctx); e != nil {
+			return errors.Join(err, e)
+		}
+		if e := health(ctx); e != nil {
+			return errors.Join(err, e)
+		}
+	} else if resolved != targetPath {
+		if e := os.RemoveAll(targetPath); e != nil {
+			return e
+		}
+	}
+	return os.Remove(filepath.Join(base, ".update-state"))
+}
+
+func HasRecoveryState(base string) (bool, error) {
+	_, err := os.Lstat(filepath.Join(base, ".update-state"))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+func CurrentVersion(base string) (string, error) {
+	base, err := filepath.Abs(base)
+	if err != nil {
+		return "", err
+	}
+	current := filepath.Join(base, "current")
+	resolved, err := filepath.EvalSymlinks(current)
+	if err != nil {
+		return "", err
+	}
+	if !within(base, resolved) {
+		return "", rpcerr.Errf("precondition_failed", "current update target is outside install directory")
+	}
+	if st, e := os.Stat(resolved); e != nil || !st.IsDir() {
+		return "", rpcerr.Errf("precondition_failed", "current update target is not a directory")
+	}
+	return filepath.Base(resolved), nil
+}
+
+func writeJournal(base, prior, target string) error {
+	state := filepath.Join(base, ".update-state")
+	if _, e := os.Lstat(state); e == nil {
+		return rpcerr.Errf("conflict", "update recovery is pending")
+	} else if !os.IsNotExist(e) {
+		return e
+	}
+	f, e := os.CreateTemp(base, ".update-state-")
+	if e != nil {
+		return e
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if e = f.Chmod(0600); e != nil {
+		_ = f.Close()
+		return e
+	}
+	_, e = fmt.Fprintf(f, "%s\n%s\n", prior, target)
+	if e = errors.Join(e, f.Sync(), f.Close()); e != nil {
+		return e
+	}
+	return os.Rename(name, state)
+}
+func readJournal(base string) (string, string, error) {
+	b, e := os.ReadFile(filepath.Join(base, ".update-state"))
+	if e != nil {
+		return "", "", e
+	}
+	x := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	if len(x) != 2 {
+		return "", "", fmt.Errorf("invalid update recovery state")
+	}
+	return x[0], x[1], nil
+}
+func swap(link, target string) error {
+	tmp := link + ".new"
+	_ = os.Remove(tmp)
+	if e := os.Symlink(target, tmp); e != nil {
+		return e
+	}
+	return os.Rename(tmp, link)
+}
+func within(base, target string) bool {
+	b, e := filepath.Abs(base)
+	if e != nil {
+		return false
+	}
+	t, e := filepath.Abs(target)
+	if e != nil {
+		return false
+	}
+	rel, e := filepath.Rel(b, t)
+	return e == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// HealthPing retries the agent ping until deadline.
+func HealthPing(ctx context.Context, ping func(context.Context) error, deadline time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+	for {
+		if err := ping(ctx); err == nil {
+			return nil
+		}
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
