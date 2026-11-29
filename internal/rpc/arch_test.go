@@ -66,7 +66,7 @@ func TestUpdateRegistryContract(t *testing.T) {
 	if check.MinRole != rpc.Admin || !check.ReadOnly || check.Scope != "system:read" || check.Slow || check.Effectful || check.MFA || check.Exec != nil {
 		t.Fatalf("update.check contract: %+v", check)
 	}
-	if apply.MinRole != rpc.Owner || apply.ReadOnly || !apply.Slow || !apply.Effectful || !apply.MFA || apply.ObjectKey == nil || apply.ObjectKey(&struct{}{}) != "system" || apply.Exec == nil || apply.Recover == nil {
+	if apply.MinRole != rpc.Owner || apply.ReadOnly || !apply.Slow || !apply.Effectful || !apply.MFA || apply.ObjectKey == nil || apply.ObjectKey(&struct{}{}) != "system" || apply.Exec == nil || apply.ValidateRecovery != nil || apply.Recover != nil {
 		t.Fatalf("update.apply contract: %+v", apply)
 	}
 }

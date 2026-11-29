@@ -16,10 +16,11 @@ import (
 	"novapanel/internal/version"
 )
 
-type updateRecovery struct{}
-
 var updateManifestClient = &http.Client{Timeout: 30 * time.Second}
+var updateArtifactClient = http.DefaultClient
 var updateInstalledVersion = version.Version
+var updateRecoveryHooks = updateHooks
+var updateApplyHooks = updateHooks
 
 type updateArgs struct{}
 type updateJobArgs struct {
@@ -38,9 +39,8 @@ func (v *updateJobArgs) Validate() error {
 }
 
 func init() {
-	recovery := updateRecovery{}
 	rpc.Register(rpc.Verb{Name: "update.check", MinRole: rpc.Admin, ReadOnly: true, Scope: "system:read", NewArgs: func() any { return &updateArgs{} }, Run: updateCheck})
-	rpc.Register(rpc.Verb{Name: "update.apply", MinRole: rpc.Owner, Slow: true, Effectful: true, MFA: true, NewArgs: func() any { return &updateArgs{} }, NewJobArgs: func() any { return &updateJobArgs{} }, ObjectKey: func(any) string { return "system" }, JobObjectKey: func(any) string { return "system" }, Run: updateApply, Exec: updateApplyExec, ValidateRecovery: recovery.validate, Recover: recovery.recover})
+	rpc.Register(rpc.Verb{Name: "update.apply", MinRole: rpc.Owner, Slow: true, Effectful: true, MFA: true, NewArgs: func() any { return &updateArgs{} }, NewJobArgs: func() any { return &updateJobArgs{} }, ObjectKey: func(any) string { return "system" }, JobObjectKey: func(any) string { return "system" }, Run: updateApply, Exec: updateApplyExec})
 }
 func getManifest(ctx context.Context, a *agent.Agent) ([]byte, string, *update.Manifest, error) {
 	raw, sig, err := update.Fetch(ctx, a.Cfg.UpdateManifestURL, updateManifestClient)
@@ -98,67 +98,65 @@ func updateApplyExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
 	if a.Exec == nil {
 		return rpc.Errf("precondition_failed", "update restart unavailable")
 	}
-	restart, health := updateHooks(a)
-	return update.Apply(ctx, a.Cfg.UpdateDir, m, nil, restart, health)
-}
-func (updateRecovery) validate(_ context.Context, _ *agent.Agent, j *jobs.Job) error {
-	var v updateJobArgs
-	if j == nil || j.ObjectKey != "system" || json.Unmarshal(j.Args, &v) != nil {
-		return rpc.Errf("forbidden", "invalid update recovery")
-	}
-	m, err := update.Check(v.Manifest, v.Signature, v.From)
-	if err != nil {
+	restart, health := updateApplyHooks(a)
+	if err = update.Apply(ctx, a.Cfg.UpdateDir, m, updateArtifactClient, restart, health); err != nil {
 		return err
 	}
-	if m.Version != v.To {
-		return rpc.Errf("forbidden", "stored update version mismatch")
-	}
-	return nil
+	j.Result, err = json.Marshal(struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}{v.From, v.To})
+	return err
 }
-func (updateRecovery) recover(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
-	var v updateJobArgs
-	if j == nil || json.Unmarshal(j.Args, &v) != nil {
-		return rpc.Errf("forbidden", "invalid update recovery")
+
+// RecoverUpdate reconciles the updater journal left by a crashed effectful job.
+func RecoverUpdate(ctx context.Context, a *agent.Agent) error {
+	pending, err := update.HasRecoveryState(a.Cfg.UpdateDir)
+	if err != nil || !pending {
+		return err
 	}
 	if a.Exec == nil {
 		return rpc.Errf("precondition_failed", "update restart unavailable")
 	}
-	restart, health := updateHooks(a)
-	pending, err := update.HasRecoveryState(a.Cfg.UpdateDir)
-	if err != nil {
-		return err
+	restart, health := updateRecoveryHooks(a)
+	return update.Recover(ctx, a.Cfg.UpdateDir, restart, health)
+}
+
+// StartUpdateRecovery reconciles immediately and retries failures while serving.
+func StartUpdateRecovery(ctx context.Context, a *agent.Agent, failed func(error, time.Duration)) (stop func()) {
+	const first, max = time.Second, time.Minute
+	err := RecoverUpdate(ctx, a)
+	if err == nil {
+		return func() {}
 	}
-	if pending {
-		current, e := update.CurrentVersion(a.Cfg.UpdateDir)
-		if e != nil {
-			return e
-		}
-		if e = update.Recover(ctx, a.Cfg.UpdateDir, restart, health); e != nil {
-			return e
-		}
-		after, e := update.CurrentVersion(a.Cfg.UpdateDir)
-		if e != nil {
-			return e
-		}
-		if current == v.From {
-			return updateApplyExec(ctx, a, j)
-		}
-		if current == v.To && after == v.From {
-			return rpc.Errf("precondition_failed", "update health check failed; previous version restored")
-		}
-		return nil
+	if failed != nil {
+		failed(err, first)
 	}
-	current, err := update.CurrentVersion(a.Cfg.UpdateDir)
-	if err != nil {
-		return err
-	}
-	if current == v.To {
-		return health(ctx)
-	}
-	if current != v.From {
-		return rpc.Errf("precondition_failed", "installed version changed during update recovery")
-	}
-	return updateApplyExec(ctx, a, j)
+	retryCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wait := first
+		for {
+			timer := time.NewTimer(wait)
+			select {
+			case <-retryCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			if err := RecoverUpdate(retryCtx, a); err == nil {
+				return
+			} else if failed != nil {
+				failed(err, wait)
+			}
+			wait *= 2
+			if wait > max {
+				wait = max
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
 }
 
 func updateHooks(a *agent.Agent) (func(context.Context) error, func(context.Context) error) {

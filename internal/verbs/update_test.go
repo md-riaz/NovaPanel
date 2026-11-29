@@ -1,9 +1,12 @@
 package verbs
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -11,12 +14,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"novapanel/internal/agent"
+	"novapanel/internal/exec"
 	"novapanel/internal/jobs"
 	"novapanel/internal/rpc"
 	"novapanel/internal/update"
@@ -41,6 +47,132 @@ func TestUpdateCheckAuthorization(t *testing.T) {
 	if got.Code != "forbidden" {
 		t.Fatalf("unscoped token accepted: %+v", got)
 	}
+}
+
+func TestUpdateApplyExecResultShape(t *testing.T) {
+	oldKey, oldClient, oldArtifactClient, oldVersion, oldHooks := update.PublicKeyHex, updateManifestClient, updateArtifactClient, updateInstalledVersion, updateApplyHooks
+	defer func() {
+		update.PublicKeyHex, updateManifestClient, updateArtifactClient, updateInstalledVersion, updateApplyHooks = oldKey, oldClient, oldArtifactClient, oldVersion, oldHooks
+	}()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update.PublicKeyHex = hex.EncodeToString(pub)
+	updateInstalledVersion = "1.0.0"
+	var raw []byte
+	var sig string
+	archive := updateTestArchive(t)
+	digest := sha256.Sum256(archive)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_, _ = w.Write(raw)
+		case "/manifest.json.sig":
+			_, _ = w.Write([]byte(sig))
+		case "/artifact.tar":
+			_, _ = w.Write(archive)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	updateManifestClient = srv.Client()
+	updateArtifactClient = srv.Client()
+	updateApplyHooks = func(*agent.Agent) (func(context.Context) error, func(context.Context) error) {
+		return func(context.Context) error { return nil }, func(context.Context) error { return nil }
+	}
+	raw = []byte(fmt.Sprintf(`{"version":"1.1.0","artifacts":[{"os":%q,"arch":%q,"filename":"release.tar","sha256":%q,"size":%d,"url":%q}]}`, runtime.GOOS, runtime.GOARCH, hex.EncodeToString(digest[:]), len(archive), srv.URL+"/artifact.tar"))
+	sig = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, raw))
+	base := t.TempDir()
+	prior := filepath.Join(base, "1.0.0")
+	if err := os.Mkdir(prior, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(prior, filepath.Join(base, "current")); err != nil {
+		t.Fatal(err)
+	}
+	a := agent.New()
+	a.Cfg.UpdateDir = base
+	a.Exec = testUpdateRunner{}
+	args, err := json.Marshal(updateJobArgs{From: "1.0.0", To: "1.1.0", Manifest: raw, Signature: sig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := &jobs.Job{ObjectKey: "system", Args: args}
+	if err := updateApplyExec(context.Background(), a, j); err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if err := json.Unmarshal(j.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.From != "1.0.0" || result.To != "1.1.0" {
+		t.Fatalf("unexpected result: %s", j.Result)
+	}
+}
+
+func TestStartUpdateRecoveryClearsJournal(t *testing.T) {
+	oldHooks := updateRecoveryHooks
+	defer func() { updateRecoveryHooks = oldHooks }()
+	updateRecoveryHooks = func(*agent.Agent) (func(context.Context) error, func(context.Context) error) {
+		return func(context.Context) error { return nil }, func(context.Context) error { return nil }
+	}
+	base := t.TempDir()
+	prior := filepath.Join(base, "1.0.0")
+	target := filepath.Join(base, "1.1.0")
+	for _, dir := range []string{prior, target} {
+		if err := os.Mkdir(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(target, filepath.Join(base, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, ".update-state"), []byte(prior+"\n1.1.0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := agent.New()
+	a.Cfg.UpdateDir = base
+	a.Exec = testUpdateRunner{}
+	stop := StartUpdateRecovery(context.Background(), a, nil)
+	stop()
+	pending, err := update.HasRecoveryState(base)
+	if err != nil || pending {
+		t.Fatalf("update journal remains pending=%t err=%v", pending, err)
+	}
+	current, err := update.CurrentVersion(base)
+	if err != nil || current != "1.1.0" {
+		t.Fatalf("current version=%q err=%v", current, err)
+	}
+}
+
+type testUpdateRunner struct{}
+
+func (testUpdateRunner) Run(context.Context, string, []string, exec.RunOpts) ([]byte, []byte, int, error) {
+	return nil, nil, 0, nil
+}
+
+func updateTestArchive(t *testing.T) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := tar.NewWriter(&b)
+	for _, name := range []string{"panel-agent", "panel-web", "novapanelctl"} {
+		data := []byte("binary")
+		if err := w.WriteHeader(&tar.Header{Name: name, Mode: 0755, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
 }
 
 func TestUpdateCheckManifests(t *testing.T) {
