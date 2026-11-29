@@ -108,7 +108,7 @@ func (s sslPublication) publication(ctx context.Context, siteID string, j *jobs.
 			if e != nil {
 				return e
 			}
-			names, primary := sslNames(ds)
+			names, primary := sslJobNames(ds, j)
 			if intent.Config.Name != site.Name || !equalNames(names, intent.Domains) || (promotion == nil && (intent.Version != 1 || intent.Token.Primary != primary || intent.Promotion != nil || intent.OldToken != nil)) || (promotion != nil && !validPrimaryIntent(intent, site, ds, *promotion, a.Cfg.TLSDir, primary)) {
 				return rpc.Errf("precondition_failed", "TLS recovery binding changed")
 			}
@@ -131,7 +131,7 @@ func (s sslPublication) publication(ctx context.Context, siteID string, j *jobs.
 		if err != nil {
 			return err
 		}
-		names, primary := sslNames(ds)
+		names, primary := sslJobNames(ds, j)
 		var move *store.PrimaryPromotion
 		var oldToken *certs.Recovery
 		if promotion != nil {
@@ -333,6 +333,16 @@ func sslNames(ds []store.Domain) ([]string, string) {
 		names = append(names, d.FQDN)
 		if d.IsPrimary {
 			primary = d.FQDN
+		}
+	}
+	return names, primary
+}
+func sslJobNames(ds []store.Domain, j *jobs.Job) ([]string, string) {
+	names, primary := sslNames(ds)
+	if j.Verb == "ssl.issue" || j.Verb == "ssl.renew" {
+		var args sslACMEArgs
+		if json.Unmarshal(j.Args, &args) == nil && args.Wildcard {
+			names = append(names, "*."+primary)
 		}
 	}
 	return names, primary

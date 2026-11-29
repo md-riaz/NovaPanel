@@ -2,7 +2,10 @@ package verbs
 
 import (
 	"context"
+	"crypto/x509"
+	"database/sql"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"novapanel/internal/acme"
@@ -10,6 +13,7 @@ import (
 	"time"
 
 	"novapanel/internal/agent"
+	"novapanel/internal/dns"
 	"novapanel/internal/jobs"
 	"novapanel/internal/render/nginx"
 	"novapanel/internal/rpc"
@@ -18,21 +22,18 @@ import (
 )
 
 type sslACMEArgs struct {
-	SiteID  string `json:"site_id"`
-	Staging *bool  `json:"staging,omitempty"`
+	SiteID   string `json:"site_id"`
+	Staging  *bool  `json:"staging,omitempty"`
+	Wildcard bool   `json:"wildcard,omitempty"`
 }
 
 type sslIssueArgs struct {
 	sslACMEArgs
-	Wildcard bool `json:"wildcard,omitempty"`
 }
 
 func (v *sslIssueArgs) Validate() error {
 	if err := v.sslACMEArgs.Validate(); err != nil {
 		return err
-	}
-	if v.Wildcard {
-		return rpc.Errf("unsupported", "Wildcard certificates require DNS-01")
 	}
 	return nil
 }
@@ -71,12 +72,15 @@ func (s sslACMEState) check(ctx context.Context, v *sslACMEArgs, verb string) (b
 	primary := ""
 	for _, d := range ds {
 		if strings.HasPrefix(d.FQDN, "*.") {
-			return false, rpc.Errf("unsupported", "Wildcard certificates require DNS-01")
+			return false, rpc.Errf("unsupported", "Wildcard domains must be requested explicitly")
 		}
 		names = append(names, d.FQDN)
 		if d.IsPrimary {
 			primary = d.FQDN
 		}
+	}
+	if v.Wildcard {
+		names = append(names, "*."+primary)
 	}
 	if primary == "" {
 		return false, rpc.Errf("precondition_failed", "Site has no primary domain")
@@ -116,9 +120,10 @@ func (s sslACMEState) admit(ctx context.Context, q *jobs.Queue, v *sslACMEArgs, 
 	if e != nil {
 		return nil, e
 	}
-	for _, d := range ds {
-		if strings.HasPrefix(d.FQDN, "*.") {
-			return nil, rpc.Errf("unsupported", "Wildcard certificates require DNS-01")
+	if v.Wildcard {
+		_, primary := sslNames(ds)
+		if _, err := s.dnsZone(ctx, strings.TrimPrefix(primary, "*.")); err != nil {
+			return nil, err
 		}
 	}
 	if verb == "ssl.renew" {
@@ -127,6 +132,16 @@ func (s sslACMEState) admit(ctx context.Context, q *jobs.Queue, v *sslACMEArgs, 
 			return nil, e
 		}
 		v.Staging = &staging
+		_, primary := sslNames(ds)
+		v.Wildcard, e = installedWildcard(s.root, primary, s.now())
+		if e != nil {
+			return nil, rpc.Errf("precondition_failed", "Installed automatic certificate is unavailable")
+		}
+		if v.Wildcard {
+			if _, e = s.dnsZone(ctx, primary); e != nil {
+				return nil, e
+			}
+		}
 	} else if v.Staging == nil {
 		v.Staging = &staging
 	}
@@ -137,6 +152,41 @@ func (s sslACMEState) admit(ctx context.Context, q *jobs.Queue, v *sslACMEArgs, 
 		return nil, e
 	}
 	return q.Enqueue(ctx, verb, v, "site:"+v.SiteID)
+}
+
+func installedWildcard(root, primary string, now int64) (bool, error) {
+	chain, err := certs.LoadRenewalSource(root, primary, time.UnixMilli(now))
+	if err != nil {
+		return false, err
+	}
+	block, _ := pem.Decode(chain)
+	if block == nil {
+		return false, errors.New("invalid certificate chain")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return false, err
+	}
+	for _, name := range leaf.DNSNames {
+		if name == "*."+primary {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s sslACMEState) dnsZone(ctx context.Context, domain string) (store.DNSZone, error) {
+	z, err := s.store.DNSZoneByName(ctx, domain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return z, rpc.Errf("unsupported", "Wildcard certificates require a configured DNS provider")
+	}
+	if errors.Is(err, store.ErrDNSOwnership) {
+		return z, rpc.Errf("unsupported", "Wildcard DNS provider is ambiguous")
+	}
+	if err != nil {
+		return z, rpc.Errf("agent_error", "DNS configuration unavailable")
+	}
+	return z, nil
 }
 
 func (s sslACMEState) renewalEnvironment(site store.Site, ds []store.Domain) (bool, error) {
@@ -257,11 +307,23 @@ func (x acmeExecutor) execute(ctx context.Context, j *jobs.Job, verb string, tra
 			return nil, err
 		}
 		_, primary := sslNames(ds)
+		var dnsProvider dns.Provider
+		if v.Wildcard {
+			zone, zoneErr := s.dnsZone(ctx, primary)
+			if zoneErr != nil {
+				return nil, zoneErr
+			}
+			dnsProvider, zoneErr = (dnsState{a}).provider(ctx, zone)
+			if zoneErr != nil {
+				return nil, rpc.Errf("interrupted", "DNS provider unavailable")
+			}
+			names = append(names, "*."+primary)
+		}
 		root, err := acme.EnsureSiteWebroot(a.Cfg.ACMEWebroot, site.Name)
 		if err != nil {
 			return nil, err
 		}
-		client, err := acme.NewPersisted(ctx, a.Store, acme.Config{Environment: env, Directory: directory, Email: a.Cfg.ACMEEmail, Sealer: a.Secret, TermsOfServiceAgreed: true, HTTPClient: transport}, a.Now)
+		client, err := acme.NewPersisted(ctx, a.Store, acme.Config{Environment: env, Directory: directory, Email: a.Cfg.ACMEEmail, Sealer: a.Secret, TermsOfServiceAgreed: true, HTTPClient: transport, DNSProvider: dnsProvider}, a.Now)
 		if err != nil {
 			return nil, err
 		}
