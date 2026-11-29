@@ -96,7 +96,7 @@ func TestIntegrationSetIsIdempotentAndRejectsForeignZone(t *testing.T) {
 		t.Fatal("foreign zone accepted")
 	} else {
 		var coded *rpc.CodedError
-		if !errors.As(err, &coded) || coded.Code != "precondition_failed" {
+		if !errors.As(err, &coded) || coded.Code != "conflict" {
 			t.Fatalf("wrong error: %v", err)
 		}
 	}
@@ -136,6 +136,131 @@ func TestIntegrationSetProbeFailure(t *testing.T) {
 	}
 	if _, err := integrationSet(context.Background(), a, args); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestIntegrationSetAdoptsSingleOwnerAndRejectsSplitOwners(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	sealer, err := secret.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &agent.Agent{Store: s, Secret: sealer, ProbeDNS: func(_ context.Context, token string, zones []string) (map[string]string, error) {
+		out := map[string]string{}
+		for _, z := range zones {
+			out[z] = "provider-" + z
+		}
+		return out, nil
+	}}
+	first, err := integrationSet(ctx, a, &integrationSetArgs{Kind: "cloudflare", Token: "first-token", Zones: []string{"one.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := first.(struct {
+		IntegrationID string `json:"integration_id"`
+	}).IntegrationID
+	updated, err := integrationSet(ctx, a, &integrationSetArgs{Kind: "cloudflare", Token: "rotated-token", Zones: []string{"one.example", "two.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.(struct {
+		IntegrationID string `json:"integration_id"`
+	}).IntegrationID != owner {
+		t.Fatal("single-owner set did not adopt existing integration")
+	}
+	zone, err := s.DNSZoneByName(ctx, "one.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := s.DNSCredential(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := sealer.Open(secret.Sealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext})
+	if err != nil || string(plain) != "rotated-token" {
+		t.Fatal("single-owner set did not rotate token")
+	}
+	other, _ := id.New()
+	cred, _ := sealer.Seal([]byte("other-token"))
+	if err = s.CreateIntegration(ctx, other, `{"kind":"cloudflare"}`, store.ACMESealed{Nonce: cred.Nonce, Ciphertext: cred.Ciphertext}, map[string]string{"three.example": "provider-three.example"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = integrationSet(ctx, a, &integrationSetArgs{Kind: "cloudflare", Token: "rejected-token", Zones: []string{"one.example", "three.example"}})
+	var coded *rpc.CodedError
+	if !errors.As(err, &coded) || coded.Code != "conflict" {
+		t.Fatalf("split owners not rejected as conflict: %v", err)
+	}
+	sealed, err = s.DNSCredential(ctx, zone.IntegrationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err = sealer.Open(secret.Sealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext})
+	if err != nil || string(plain) != "rotated-token" {
+		t.Fatal("split-owner rejection changed token")
+	}
+}
+
+func TestIntegrationRotateAndDelete(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	sealer, err := secret.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probes := 0
+	a := &agent.Agent{Store: s, Secret: sealer, ProbeDNS: func(_ context.Context, token string, zones []string) (map[string]string, error) {
+		probes++
+		if len(zones) != 1 || zones[0] != "example.com" {
+			t.Fatalf("wrong probe zones: %v", zones)
+		}
+		return map[string]string{"example.com": "zone"}, nil
+	}}
+	created, err := integrationSet(ctx, a, &integrationSetArgs{Kind: "cloudflare", Token: "old", Zones: []string{"example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	integrationID := created.(struct {
+		IntegrationID string `json:"integration_id"`
+	}).IntegrationID
+	if _, err = integrationRotate(ctx, a, &integrationRotateArgs{IntegrationID: integrationID, Token: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	if probes != 2 {
+		t.Fatalf("rotation probe count: %d", probes)
+	}
+	sealed, err := s.DNSCredential(ctx, integrationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := sealer.Open(secret.Sealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext})
+	if err != nil || string(plain) != "new" {
+		t.Fatal("rotated token not stored sealed")
+	}
+	if _, err = integrationDelete(ctx, a, &integrationIDArgs{IntegrationID: integrationID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.DNSZoneByName(ctx, "example.com"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("zone cascade failed: %v", err)
+	}
+	if _, err = s.DNSCredential(ctx, integrationID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("token removal failed: %v", err)
+	}
+	if _, err = integrationDelete(ctx, a, &integrationIDArgs{IntegrationID: integrationID}); err == nil {
+		t.Fatal("missing integration was deleted")
+	} else {
+		var coded *rpc.CodedError
+		if !errors.As(err, &coded) || coded.Code != "not_found" {
+			t.Fatalf("missing integration error: %v", err)
+		}
 	}
 }
 

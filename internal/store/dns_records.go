@@ -169,7 +169,7 @@ func (s *Store) DeleteManagedDNSRecord(ctx context.Context, p dns.Provider, zone
 			if v.ID != r.ProviderRecordID.String {
 				continue
 			}
-		} else if v.Name != r.Name {
+		} else if v.Name != r.Name || v.Type != r.Type {
 			continue
 		}
 		if v.Comment != dnsComment(r.ObjID) || owned != nil || v.ID == "" {

@@ -2,6 +2,7 @@ package verbs
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"novapanel/internal/agent"
 	"novapanel/internal/id"
@@ -15,6 +16,26 @@ type integrationSetArgs struct {
 	Kind  string   `json:"kind"`
 	Token string   `json:"token"`
 	Zones []string `json:"zones"`
+}
+type integrationIDArgs struct {
+	IntegrationID string `json:"integration_id"`
+}
+type integrationRotateArgs struct {
+	IntegrationID string `json:"integration_id"`
+	Token         string `json:"token"`
+}
+
+func (v *integrationIDArgs) Validate() error {
+	if !id.Valid(v.IntegrationID) {
+		return rpc.Errf("invalid_argument", "Invalid integration identity")
+	}
+	return nil
+}
+func (v *integrationRotateArgs) Validate() error {
+	if !id.Valid(v.IntegrationID) || len(v.Token) == 0 || len(v.Token) > 4096 || strings.ContainsAny(v.Token, "\r\n") {
+		return rpc.Errf("invalid_argument", "Invalid integration")
+	}
+	return nil
 }
 
 func (v *integrationSetArgs) Validate() error {
@@ -32,6 +53,63 @@ func (v *integrationSetArgs) Validate() error {
 }
 func init() {
 	rpc.Register(rpc.Verb{Name: "integration.set", MinRole: rpc.Admin, MFA: true, NewArgs: func() any { return &integrationSetArgs{} }, Run: integrationSet})
+	rpc.Register(rpc.Verb{Name: "integration.delete", MinRole: rpc.Admin, MFA: true, NewArgs: func() any { return &integrationIDArgs{} }, Run: integrationDelete})
+	rpc.Register(rpc.Verb{Name: "integration.rotate", MinRole: rpc.Admin, MFA: true, NewArgs: func() any { return &integrationRotateArgs{} }, Run: integrationRotate})
+}
+
+func integrationDelete(ctx context.Context, a *agent.Agent, args any) (any, error) {
+	v := args.(*integrationIDArgs)
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if a.Store == nil {
+		return nil, rpc.Errf("agent_error", "Integration unavailable")
+	}
+	if err := a.Store.DeleteIntegration(ctx, v.IntegrationID); errors.Is(err, sql.ErrNoRows) {
+		return nil, rpc.Errf("not_found", "Integration not found")
+	} else if err != nil {
+		return nil, rpc.Errf("agent_error", "Integration unavailable")
+	}
+	return struct{}{}, nil
+}
+
+func integrationRotate(ctx context.Context, a *agent.Agent, args any) (any, error) {
+	v := args.(*integrationRotateArgs)
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if a.Store == nil || a.Secret == nil || a.ProbeDNS == nil {
+		return nil, rpc.Errf("agent_error", "Integration unavailable")
+	}
+	zones, err := a.Store.IntegrationZones(ctx, v.IntegrationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, rpc.Errf("not_found", "Integration not found")
+	}
+	if err != nil {
+		return nil, rpc.Errf("agent_error", "Integration unavailable")
+	}
+	if len(zones) == 0 {
+		return nil, rpc.Errf("not_found", "Integration not found")
+	}
+	zoneIDs, probeErr := a.ProbeDNS(ctx, v.Token, zones)
+	if probeErr != nil || len(zoneIDs) != len(zones) {
+		return nil, rpc.Errf("precondition_failed", "Cloudflare zone access check failed")
+	}
+	for _, zone := range zones {
+		if zoneIDs[zone] == "" {
+			return nil, rpc.Errf("precondition_failed", "Cloudflare zone access check failed")
+		}
+	}
+	sealed, err := a.Secret.Seal([]byte(v.Token))
+	if err != nil {
+		return nil, rpc.Errf("agent_error", "Integration unavailable")
+	}
+	if err = a.Store.RotateIntegrationToken(ctx, v.IntegrationID, store.ACMESealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext}); errors.Is(err, sql.ErrNoRows) {
+		return nil, rpc.Errf("not_found", "Integration not found")
+	} else if err != nil {
+		return nil, rpc.Errf("agent_error", "Integration unavailable")
+	}
+	return struct{}{}, nil
 }
 func integrationSet(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	v := args.(*integrationSetArgs)
@@ -60,7 +138,7 @@ func integrationSet(ctx context.Context, a *agent.Agent, args any) (any, error) 
 	}
 	integrationID, err = a.Store.SetCloudflareIntegration(ctx, integrationID, store.ACMESealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext}, zoneIDs)
 	if errors.Is(err, store.ErrZoneManaged) {
-		return nil, rpc.Errf("precondition_failed", "zone managed by another integration")
+		return nil, rpc.Errf("conflict", "zone managed by another integration")
 	}
 	if err != nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")

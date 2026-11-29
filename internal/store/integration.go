@@ -137,3 +137,46 @@ func (s *Store) CreateIntegration(ctx context.Context, integrationID, config str
 		return nil
 	})
 }
+
+func (s *Store) DeleteIntegration(ctx context.Context, integrationID string) error {
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM integrations WHERE id=?`, integrationID)
+		if err = affected(res, err); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM secrets WHERE name=?`, "integration:"+integrationID+":token")
+		return err
+	})
+}
+
+func (s *Store) IntegrationZones(ctx context.Context, integrationID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT zone FROM dns_zones WHERE integration_id=? ORDER BY zone`, integrationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var zones []string
+	for rows.Next() {
+		var zone string
+		if err := rows.Scan(&zone); err != nil {
+			return nil, err
+		}
+		zones = append(zones, zone)
+	}
+	return zones, rows.Err()
+}
+
+func (s *Store) RotateIntegrationToken(ctx context.Context, integrationID string, sealed ACMESealed) error {
+	if !validACMESealed(sealed) {
+		return errors.New("invalid integration credential")
+	}
+	name := "integration:" + integrationID + ":token"
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM integrations WHERE id=? AND kind='cloudflare'`, integrationID).Scan(&exists); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE secrets SET nonce=?,ciphertext=?,created=? WHERE id=? AND name=?`, sealed.Nonce, sealed.Ciphertext, s.clock.Now(), name, name)
+		return affected(res, err)
+	})
+}
