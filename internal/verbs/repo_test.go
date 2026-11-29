@@ -1,0 +1,145 @@
+package verbs_test
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"novapanel/internal/agent"
+	"novapanel/internal/audit"
+	"novapanel/internal/exec"
+	"novapanel/internal/jobs"
+	"novapanel/internal/rpc"
+	"novapanel/internal/secret"
+	"novapanel/internal/store"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type resticTestRunner struct {
+	calls                    int
+	args                     []string
+	password, access, secret string
+	mode                     os.FileMode
+}
+
+func (r *resticTestRunner) Run(_ context.Context, _ string, args []string, o exec.RunOpts) ([]byte, []byte, int, error) {
+	r.calls++
+	r.args = append([]string(nil), args...)
+	for _, e := range o.Env {
+		if strings.HasPrefix(e, "RESTIC_PASSWORD_FILE=") {
+			p := strings.TrimPrefix(e, "RESTIC_PASSWORD_FILE=")
+			st, err := os.Stat(p)
+			if err == nil {
+				r.mode = st.Mode().Perm()
+			}
+			b, _ := os.ReadFile(p)
+			r.password = string(b)
+		}
+		if strings.HasPrefix(e, "AWS_ACCESS_KEY_ID=") {
+			r.access = strings.TrimPrefix(e, "AWS_ACCESS_KEY_ID=")
+		}
+		if strings.HasPrefix(e, "AWS_SECRET_ACCESS_KEY=") {
+			r.secret = strings.TrimPrefix(e, "AWS_SECRET_ACCESS_KEY=")
+		}
+	}
+	if len(args) >= 2 && args[len(args)-2] == "cat" && args[len(args)-1] == "config" {
+		return nil, nil, 0, nil
+	}
+	if r.calls > 1 {
+		return nil, []byte("repository already initialized"), 1, errors.New("exit")
+	}
+	return nil, nil, 0, nil
+}
+
+func TestRepoCreateListDeleteAndClaim(t *testing.T) {
+	ctx := context.Background()
+	s, e := store.Open(":memory:")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	log, e := audit.Open(s, filepath.Join(t.TempDir(), "audit"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer log.Close()
+	seal, e := secret.New(make([]byte, 32))
+	if e != nil {
+		t.Fatal(e)
+	}
+	a := agent.New()
+	a.Store = s
+	a.Audit = log
+	a.Secret = seal
+	a.Jobs = jobs.NewQueue(s, seal, log)
+	if e = a.Jobs.PrepareOperations(ctx); e != nil {
+		t.Fatal(e)
+	}
+	runner := &resticTestRunner{}
+	a.Exec = runner
+	now := time.Now().UnixMilli()
+	caller := rpc.Caller{Kind: "user", Role: "admin", Session: "owner", MFAat: now, Scopes: []string{"backups:write", "backups:read"}}
+	server := rpc.NewServer(a)
+	reply := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.create", Args: json.RawMessage(`{"name":"primary","kind":"local","location":"/srv/restic/primary","role":"panel"}`)})
+	if !reply.OK {
+		t.Fatalf("create admission: %+v", reply)
+	}
+	queued := reply.Data.(jobs.EnqueueResult)
+	job, e := s.StartJob(ctx, queued.Job.ID, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = server.ExecuteJob(ctx, &job); e != nil {
+		t.Fatalf("create execution: %v", e)
+	}
+	if runner.password == "" || runner.mode != 0600 {
+		t.Fatalf("password temp custody: mode=%o password=%q", runner.mode, runner.password)
+	}
+	for _, x := range runner.args {
+		if strings.Contains(x, runner.password) {
+			t.Fatalf("password argv leak: %#v", runner.args)
+		}
+	}
+	var result map[string]string
+	if json.Unmarshal(job.Result, &result) != nil || result["repo_id"] == "" {
+		t.Fatalf("job result: %s", job.Result)
+	}
+	password := runner.password
+	if e = server.ExecuteJob(ctx, &job); e != nil {
+		t.Fatalf("replay: %v", e)
+	}
+	if runner.password != password || runner.calls != 3 {
+		t.Fatalf("replay password changed or init not replayed: calls=%d", runner.calls)
+	}
+	claimed := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "job.claim", Args: json.RawMessage(`{"job_id":"` + job.ID + `","claim":"` + queued.ClaimToken + `"}`)})
+	if !claimed.OK {
+		t.Fatalf("claim: %+v", claimed)
+	}
+	claimBytes, _ := json.Marshal(claimed.Data)
+	if !strings.Contains(string(claimBytes), runner.password) {
+		t.Fatalf("claim omitted password: %s", claimBytes)
+	}
+	list := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.list", Args: json.RawMessage(`{}`)})
+	if !list.OK {
+		t.Fatalf("list: %+v", list)
+	}
+	raw, _ := json.Marshal(list.Data)
+	if strings.Contains(string(raw), runner.password) || strings.Contains(string(raw), "aws_secret_access_key") {
+		t.Fatalf("secret in repo.list: %s", raw)
+	}
+	denied := server.Dispatch(rpc.WithCaller(ctx, rpc.Caller{Kind: "user", Role: "admin", Session: "owner"}), rpc.Request{Verb: "repo.delete", Args: json.RawMessage(`{"repo_id":"` + result["repo_id"] + `"}`)})
+	if denied.Code != "forbidden" {
+		t.Fatalf("delete without MFA: %+v", denied)
+	}
+	del := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.delete", Args: json.RawMessage(`{"repo_id":"` + result["repo_id"] + `"}`)})
+	if !del.OK {
+		t.Fatalf("delete: %+v", del)
+	}
+	if _, e = s.RepoByID(ctx, result["repo_id"]); !errors.Is(e, sql.ErrNoRows) {
+		t.Fatalf("repo remains or lookup failed: %v", e)
+	}
+}

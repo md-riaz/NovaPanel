@@ -8,12 +8,19 @@ import (
 	"errors"
 
 	"novapanel/internal/secret"
+	"novapanel/internal/store"
 )
 
 // EnqueueSealed seals the complete args before any durable insertion. Trusted
 // handlers still own validation, authorization and persisted object-key resolution.
 func (q *Queue) EnqueueSealed(ctx context.Context, verb string, args any, objectKey string) (EnqueueResult, error) {
 	return q.enqueue(ctx, verb, args, objectKey, true, nil)
+}
+
+// EnqueueSealedWithReservation commits sealed job input and resource intent in
+// the same SQLite transaction.
+func (q *Queue) EnqueueSealedWithReservation(ctx context.Context, verb string, args any, objectKey string, reserve func(context.Context, *sql.Tx, *store.Job) error) (EnqueueResult, error) {
+	return q.enqueue(ctx, verb, args, objectKey, true, nil, reserve)
 }
 
 type inputEnvelope struct {
