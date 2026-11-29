@@ -108,3 +108,49 @@ func TestDNSCRUDAndSweep(t *testing.T) {
 		t.Fatal("delete missing")
 	}
 }
+
+func TestDNSPurgeExecution(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	sealer, err := secret.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := sealer.Seal([]byte("purge-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	integrationID, _ := id.New()
+	if err := s.CreateIntegration(ctx, integrationID, "{}", store.ACMESealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext}, map[string]string{"example.com": "zone"}); err != nil {
+		t.Fatal(err)
+	}
+	fake := &dns.Fake{}
+	a := &agent.Agent{Store: s, Secret: sealer, DNSProvider: func(token string, zones map[string]string) dns.Provider {
+		if token != "purge-token" || zones["example.com"] != "zone" {
+			t.Fatal("incorrect provider binding")
+		}
+		return fake
+	}}
+	for _, urls := range [][]string{nil, {"https://example.com/a"}} {
+		raw, _ := json.Marshal(dnsPurgeArgs{Zone: "example.com", URLs: urls})
+		j := &jobs.Job{Verb: "dns.purge", ObjectKey: "zone:example.com", Args: raw}
+		if err := (dnsState{a}).execute(ctx, j); err != nil || string(j.Result) != "{}" {
+			t.Fatalf("purge execution: %v", err)
+		}
+	}
+	if len(fake.Purges["example.com"]) != 2 || len(fake.Purges["example.com"][0]) != 0 || fake.Purges["example.com"][1][0] != "https://example.com/a" {
+		t.Fatal("incorrect purges")
+	}
+	for _, v := range []dnsPurgeArgs{{Zone: "BAD"}, {Zone: "example.com", URLs: []string{"bad"}}} {
+		if v.Validate() == nil {
+			t.Fatal("invalid arguments accepted")
+		}
+	}
+	if _, err := (dnsState{a}).zone(ctx, "unknown.example"); err == nil {
+		t.Fatal("missing zone accepted")
+	}
+}

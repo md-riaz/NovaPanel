@@ -45,6 +45,18 @@ type dnsIDArgs struct {
 	Zone     string `json:"zone"`
 	RecordID string `json:"record_id"`
 }
+type dnsPurgeArgs struct {
+	Zone string   `json:"zone"`
+	URLs []string `json:"urls,omitempty"`
+}
+
+func (v *dnsPurgeArgs) Validate() error {
+	if err := (&dnsZoneArgs{v.Zone}).Validate(); err != nil {
+		return err
+	}
+	return dns.ValidatePurgeURLs(v.URLs)
+}
+
 type dnsZoneArgs struct {
 	Zone string `json:"zone"`
 }
@@ -124,6 +136,7 @@ func validateDNSRecord(zone string, r store.DNSRecord, hasPriority bool) error {
 	return nil
 }
 func init() {
+	rpc.Register(rpc.Verb{Name: "dns.purge", MinRole: rpc.Admin, Scope: "dns:write", Slow: true, NewArgs: func() any { return &dnsPurgeArgs{} }, ObjectKey: func(v any) string { return "zone:" + v.(*dnsPurgeArgs).Zone }, Run: dnsPurge, Exec: func(ctx context.Context, a *agent.Agent, j *jobs.Job) error { return (dnsState{a}).execute(ctx, j) }})
 	rpc.Register(rpc.Verb{Name: "dns.record.create", MinRole: rpc.Admin, Scope: "dns:write", Slow: true, Effectful: true, NewArgs: func() any { return &dnsCreateArgs{} }, ObjectKey: func(v any) string { return "zone:" + v.(*dnsCreateArgs).Zone }, Run: dnsCreate, Exec: func(ctx context.Context, a *agent.Agent, j *jobs.Job) error { return (dnsState{a}).execute(ctx, j) }})
 	rpc.Register(rpc.Verb{Name: "dns.record.update", MinRole: rpc.Admin, Scope: "dns:write", Slow: true, Effectful: true, NewArgs: func() any { return &dnsUpdateArgs{} }, ObjectKey: func(v any) string { return "zone:" + v.(*dnsUpdateArgs).Zone }, Run: dnsUpdate, Exec: func(ctx context.Context, a *agent.Agent, j *jobs.Job) error { return (dnsState{a}).execute(ctx, j) }})
 	rpc.Register(rpc.Verb{Name: "dns.record.delete", MinRole: rpc.Admin, Scope: "dns:write", Slow: true, Effectful: true, NewArgs: func() any { return &dnsIDArgs{} }, ObjectKey: func(v any) string { return "zone:" + v.(*dnsIDArgs).Zone }, Run: dnsDelete, Exec: func(ctx context.Context, a *agent.Agent, j *jobs.Job) error { return (dnsState{a}).execute(ctx, j) }})
@@ -148,6 +161,16 @@ func (d dnsState) zone(ctx context.Context, name string) (store.DNSZone, error) 
 		return z, rpc.Errf("agent_error", "DNS unavailable")
 	}
 	return z, nil
+}
+func dnsPurge(ctx context.Context, a *agent.Agent, args any) (any, error) {
+	v := args.(*dnsPurgeArgs)
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if _, err := (dnsState{a}).zone(ctx, v.Zone); err != nil {
+		return nil, err
+	}
+	return a.Jobs.Enqueue(ctx, "dns.purge", v, "zone:"+v.Zone)
 }
 func dnsCreate(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	v := *args.(*dnsCreateArgs)
@@ -303,6 +326,12 @@ func (d dnsState) execute(ctx context.Context, j *jobs.Job) error {
 	a := d.a
 	var zone, recordID string
 	switch j.Verb {
+	case "dns.purge":
+		var v dnsPurgeArgs
+		if json.Unmarshal(j.Args, &v) != nil || v.Validate() != nil {
+			return rpc.Errf("invalid_argument", "Invalid DNS job")
+		}
+		zone = v.Zone
 	case "dns.record.create":
 		var v dnsCreateArgs
 		if json.Unmarshal(j.Args, &v) != nil || v.Validate() != nil || !id.Valid(v.RecordID) {
@@ -335,6 +364,19 @@ func (d dnsState) execute(ctx context.Context, j *jobs.Job) error {
 	z, err := (dnsState{a}).zone(ctx, zone)
 	if err != nil {
 		return err
+	}
+	if j.Verb == "dns.purge" {
+		var v dnsPurgeArgs
+		_ = json.Unmarshal(j.Args, &v)
+		p, err := d.provider(ctx, z)
+		if err != nil {
+			return err
+		}
+		if err := p.Purge(ctx, zone, v.URLs); err != nil {
+			return rpc.Errf("agent_error", "DNS purge unavailable")
+		}
+		j.Result = json.RawMessage(`{}`)
+		return nil
 	}
 	r, err := a.Store.DNSRecord(ctx, recordID)
 	if j.Verb == "dns.record.create" && errors.Is(err, sql.ErrNoRows) {

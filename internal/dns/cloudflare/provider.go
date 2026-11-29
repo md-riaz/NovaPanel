@@ -11,6 +11,7 @@ import (
 	"net/url"
 
 	"novapanel/internal/dns"
+	"novapanel/internal/rpcerr"
 )
 
 var errProvider = errors.New("cloudflare DNS request failed")
@@ -161,8 +162,21 @@ func (p *Provider) Delete(ctx context.Context, zone string, r dns.Record) error 
 	}
 	return p.request(ctx, http.MethodDelete, path+"/"+url.PathEscape(r.ID), nil, nil)
 }
-func (*Provider) Verify(context.Context, string) (bool, error)     { return false, errDeferred }
-func (*Provider) Purge(context.Context, string, []string) error    { return errDeferred }
+func (*Provider) Verify(context.Context, string) (bool, error) { return false, errDeferred }
+func (p *Provider) Purge(ctx context.Context, zone string, urls []string) error {
+	if err := dns.ValidatePurgeURLs(urls); err != nil {
+		return err
+	}
+	zoneID := p.zones[zone]
+	if zoneID == "" {
+		return rpcerr.Errf("not_found", "DNS zone not found")
+	}
+	var body any = map[string]any{"purge_everything": true}
+	if len(urls) > 0 {
+		body = map[string]any{"files": urls}
+	}
+	return p.request(ctx, http.MethodPost, "/zones/"+url.PathEscape(zoneID)+"/purge_cache", body, nil)
+}
 func (*Provider) PresentTXT(context.Context, string, string) error { return errDeferred }
 func (*Provider) CleanupTXT(context.Context, string, string) error { return errDeferred }
 

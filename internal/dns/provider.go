@@ -1,6 +1,10 @@
 package dns
 
-import "context"
+import (
+	"context"
+	"net/url"
+	"novapanel/internal/rpcerr"
+)
 
 type Record struct {
 	ID, Type, Name, Value, Comment string
@@ -17,4 +21,18 @@ type Provider interface {
 	Purge(context.Context, string, []string) error
 	PresentTXT(context.Context, string, string) error
 	CleanupTXT(context.Context, string, string) error
+}
+
+// ValidatePurgeURLs validates URLs and the common Cloudflare request limit.
+func ValidatePurgeURLs(urls []string) error {
+	if len(urls) > 30 {
+		return rpcerr.Errf("invalid_argument", "Too many purge URLs")
+	}
+	for _, raw := range urls {
+		u, err := url.ParseRequestURI(raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return rpcerr.Errf("invalid_argument", "Invalid purge URL")
+		}
+	}
+	return nil
 }
