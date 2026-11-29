@@ -22,10 +22,11 @@ func TestExpectedRestoreTables(t *testing.T) {
 }
 
 type restoreSQLRunner struct {
-	statements []string
-	markers    map[string]string
-	schemas    map[string]bool
-	failRename bool
+	statements  []string
+	markers     map[string]string
+	schemas     map[string]bool
+	failRename  bool
+	withObjects bool
 }
 
 func (r *restoreSQLRunner) Run(_ context.Context, _ string, args []string, opts exec.RunOpts) ([]byte, []byte, int, error) {
@@ -33,10 +34,20 @@ func (r *restoreSQLRunner) Run(_ context.Context, _ string, args []string, opts 
 	stmt := strings.TrimSpace(string(stmtBytes))
 	r.statements = append(r.statements, stmt)
 	switch {
-	case strings.Contains(stmt, "information_schema.SCHEMATA WHERE SCHEMA_NAME='novapanel'"):
-		return []byte("1"), nil, 0, nil
 	case strings.Contains(stmt, "SELECT CONCAT("):
 		return []byte("1:5:5:2:2:0:0:0"), nil, 0, nil
+	case strings.Contains(stmt, "information_schema.VIEWS") && r.withObjects:
+		return []byte("active_view\t53454C4543542069642046524F4D206974656D73\tDEFINER"), nil, 0, nil
+	case strings.Contains(stmt, "information_schema.ROUTINES") && r.withObjects:
+		return []byte("refresh\tPROCEDURE\t424547494E2053454C45435420313B20454E44\tCONTAINS SQL\tNO"), nil, 0, nil
+	case strings.Contains(stmt, "information_schema.PARAMETERS") && r.withObjects:
+		return nil, nil, 0, nil
+	case strings.Contains(stmt, "information_schema.EVENTS") && r.withObjects:
+		return []byte("daily\tONE TIME\t2026-11-29 00:00:00\t\\N\t\\N\t\t\tNOT PRESERVE\tENABLED\t43414C4C20726566726573682829"), nil, 0, nil
+	case strings.Contains(stmt, "information_schema.TRIGGERS") && r.withObjects:
+		return []byte("before_insert\titems\tBEFORE\tINSERT\t534554204E45572E78203D2031"), nil, 0, nil
+	case strings.Contains(stmt, "information_schema.SCHEMATA WHERE SCHEMA_NAME='novapanel'"):
+		return []byte("1"), nil, 0, nil
 	case strings.Contains(stmt, "USER_PRIVILEGES"):
 		return []byte("0"), nil, 0, nil
 	case strings.Contains(stmt, "information_schema.TABLES"):
@@ -134,7 +145,7 @@ func (r *restoreSQLRunner) Run(_ context.Context, _ string, args []string, opts 
 }
 
 func TestSwapRestoreTablesIsAtomicAndCleansSidecars(t *testing.T) {
-	r := &restoreSQLRunner{markers: map[string]string{"scratch": "created"}, schemas: map[string]bool{"scratch": true}}
+	r := &restoreSQLRunner{markers: map[string]string{"scratch": "created"}, schemas: map[string]bool{"scratch": true}, withObjects: true}
 	if err := SwapRestoreTables(context.Background(), r, "live", "scratch", "old", "01ARZ3NDEKTSV4RRFFQ69G5FAV", []string{"t1", "t2"}); err != nil {
 		t.Fatalf("%v; statements=%v", err, r.statements)
 	}
@@ -155,6 +166,26 @@ func TestSwapRestoreTablesIsAtomicAndCleansSidecars(t *testing.T) {
 	}
 	if r.schemas["old"] || r.schemas["scratch"] || len(r.markers) != 0 {
 		t.Fatalf("sidecars remain: schemas=%v markers=%v", r.schemas, r.markers)
+	}
+	firstRename, lastCreate := -1, -1
+	for i, s := range r.statements {
+		if strings.HasPrefix(s, "RENAME TABLE") && firstRename < 0 {
+			firstRename = i
+		}
+		if strings.Contains(s, "CREATE TRIGGER `live`.`before_insert`") {
+			lastCreate = i
+		}
+	}
+	if firstRename < 0 || lastCreate <= firstRename {
+		t.Fatalf("objects not restored after table swap: %v", r.statements)
+	}
+	for i, s := range r.statements {
+		if strings.HasPrefix(s, "RENAME TABLE") && i < firstRename {
+			t.Fatal("invalid first rename")
+		}
+		if strings.HasPrefix(s, "DROP TRIGGER IF EXISTS `live`") && i > firstRename {
+			t.Fatal("live trigger was not dropped before rename")
+		}
 	}
 }
 
@@ -201,6 +232,47 @@ func TestExpectedRestoreTablesRejectsEmptyOrUnsafe(t *testing.T) {
 	for _, dump := range [][]byte{nil, []byte("CREATE TABLE `x;DROP DATABASE d` (id int);")} {
 		if _, err := ExpectedRestoreTables(dump); err == nil {
 			t.Fatalf("accepted unsafe dump %q", dump)
+		}
+	}
+}
+
+func TestRestoreDDLForViewsRoutinesEventsAndTriggers(t *testing.T) {
+	objects := []RestoreObject{
+		{Kind: "event", Name: "daily", EventType: "RECURRING", Every: "1", IntervalField: "DAY", Starts: "2026-11-29 00:00:00", Completion: "PRESERVE", Status: "ENABLED", Body: "CALL refresh_data()"},
+		{Kind: "trigger", Name: "before_insert", Table: "items", Timing: "BEFORE", Event: "INSERT", Body: "SET NEW.updated = CURRENT_TIMESTAMP"},
+		{Kind: "view", Name: "active_items", Body: "SELECT id FROM items WHERE active = 1"},
+		{Kind: "procedure", Name: "refresh_data", DataAccess: "CONTAINS SQL", Body: "BEGIN SELECT 1; END"},
+		{Kind: "function", Name: "item_count", ReturnType: "int", DataAccess: "READS SQL DATA", Deterministic: "YES", Body: "RETURN (SELECT count(*) FROM items)"},
+	}
+	for _, o := range objects {
+		sql, err := restoreObjectCreateSQL("target_db", o)
+		if err != nil {
+			t.Fatalf("%s: %v", o.Kind, err)
+		}
+		if o.Kind == "view" {
+			if !strings.Contains(sql, "CREATE OR REPLACE SQL SECURITY INVOKER VIEW `target_db`.`active_items`") {
+				t.Fatal(sql)
+			}
+		} else if !strings.Contains(sql, "DELIMITER __NOVAPANEL_RESTORE_") || !strings.Contains(sql, "DELIMITER ;") {
+			t.Fatalf("missing delimiter for %s: %s", o.Kind, sql)
+		}
+	}
+	if got := orderRestoreObjects(objects, true); got[0].Kind != "function" || got[1].Kind != "procedure" || got[2].Kind != "view" || got[3].Kind != "trigger" || got[4].Kind != "event" {
+		t.Fatalf("create order=%v", got)
+	}
+	if got := orderRestoreObjects(objects, false); got[0].Kind != "trigger" || got[1].Kind != "view" || got[2].Kind != "function" || got[4].Kind != "event" {
+		t.Fatalf("drop order=%v", got)
+	}
+}
+
+func TestRestoreObjectRejectsUnsafeMetadata(t *testing.T) {
+	for _, o := range []RestoreObject{
+		{Kind: "trigger", Name: "t", Table: "items;DROP DATABASE x", Timing: "BEFORE", Event: "INSERT", Body: "SET x=1"},
+		{Kind: "event", Name: "e", EventType: "RECURRING", Every: "1;DROP", IntervalField: "DAY", Completion: "PRESERVE", Status: "ENABLED", Body: "SELECT 1"},
+		{Kind: "function", Name: "f", ReturnType: "int; DROP DATABASE x", DataAccess: "NO SQL", Deterministic: "YES", Body: "RETURN 1"},
+	} {
+		if _, err := restoreObjectCreateSQL("target_db", o); err == nil {
+			t.Fatalf("accepted unsafe object %+v", o)
 		}
 	}
 }

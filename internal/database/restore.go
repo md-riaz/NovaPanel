@@ -87,9 +87,25 @@ func SwapRestoreTables(ctx context.Context, runner exec.Runner, live, scratch, o
 	if err := ValidateRestoreScratch(ctx, runner, scratch, expected); err != nil {
 		return err
 	}
+	restoredObjects, err := RestoreObjects(ctx, runner, scratch)
+	if err != nil {
+		return err
+	}
+	liveObjects, err := RestoreObjects(ctx, runner, live)
+	if err != nil {
+		return err
+	}
 	want := append([]string(nil), expected...)
 	sort.Strings(want)
 	if err := ManagedCreateRestoreSchemaFresh(ctx, runner, old, owner); err != nil {
+		return err
+	}
+	// Triggers must be removed from both schemas before moving tables across
+	// databases. Other live objects are removed so the restored set is exact.
+	if err = dropRestoreObjects(ctx, runner, live, liveObjects); err != nil {
+		return err
+	}
+	if err = dropRestoreObjects(ctx, runner, scratch, restoredObjects); err != nil {
 		return err
 	}
 	liveTables, err := restoreSchemaTables(ctx, runner, live)
@@ -127,6 +143,9 @@ func SwapRestoreTables(ctx context.Context, runner exec.Runner, live, scratch, o
 				return err
 			}
 		}
+	}
+	if err = createRestoreObjects(ctx, runner, live, restoredObjects); err != nil {
+		return err
 	}
 	if err = ManagedDropRestoreSchema(ctx, runner, old, owner); err != nil {
 		return err
