@@ -4,6 +4,7 @@ package restic
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -137,6 +138,113 @@ func (c *Client) Init(ctx context.Context, repo Repo, password string, creds Cre
 		return &ExitError{Code: code}
 	}
 	return nil
+}
+
+// Backup adds a directory to an existing repository and returns the Restic snapshot ID.
+func (c *Client) Backup(ctx context.Context, repo Repo, password string, creds Credentials, source string) (string, error) {
+	args, err := c.argv(repo, "backup", "--json", source)
+	if err != nil {
+		return "", err
+	}
+	env, cleanup, err := c.environment(password, creds)
+	if err != nil {
+		return "", err
+	}
+	defer cleanup()
+	out, _, code, runErr := c.Runner.Run(ctx, c.Program, args, exec.RunOpts{Env: env})
+	if runErr != nil && code < 0 {
+		return "", runErr
+	}
+	if code != 0 {
+		return "", &ExitError{Code: code}
+	}
+	var snapshot string
+	for _, line := range strings.Split(string(out), "\n") {
+		var event struct {
+			MessageType string `json:"message_type"`
+			SnapshotID  string `json:"snapshot_id"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.MessageType == "summary" {
+			snapshot = event.SnapshotID
+		}
+	}
+	if snapshot == "" {
+		return "", errors.New("restic backup returned no snapshot ID")
+	}
+	return snapshot, nil
+}
+
+func (c *Client) environment(password string, creds Credentials) ([]string, func(), error) {
+	if password == "" {
+		return nil, func() {}, errors.New("empty restic password")
+	}
+	if c.TempDir != "" {
+		if err := os.MkdirAll(c.TempDir, 0700); err != nil {
+			return nil, func() {}, err
+		}
+	}
+	f, err := os.CreateTemp(c.TempDir, "novapanel-restic-password-*")
+	if err != nil {
+		return nil, func() {}, err
+	}
+	path := f.Name()
+	err = f.Chmod(0600)
+	if err == nil {
+		_, err = f.WriteString(password)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		return nil, func() {}, err
+	}
+	if err = ValidatePasswordFile(path); err != nil {
+		_ = os.Remove(path)
+		return nil, func() {}, err
+	}
+	env := append(filteredEnv(os.Environ()), "RESTIC_PASSWORD_FILE="+path)
+	cleanup := func() { _ = os.Remove(path) }
+	if creds.AWSAccessKeyID != "" || creds.AWSSecretAccessKey != "" {
+		env = append(env, "AWS_ACCESS_KEY_ID="+creds.AWSAccessKeyID, "AWS_SECRET_ACCESS_KEY="+creds.AWSSecretAccessKey)
+	}
+	if creds.SSHKey != "" {
+		k, e := os.CreateTemp(c.TempDir, "novapanel-restic-key-*")
+		if e != nil {
+			cleanup()
+			return nil, func() {}, e
+		}
+		keyPath := k.Name()
+		e = k.Chmod(0600)
+		if e == nil {
+			_, e = k.WriteString(creds.SSHKey)
+		}
+		if e == nil {
+			e = k.Sync()
+		}
+		ce := k.Close()
+		if e == nil {
+			e = ce
+		}
+		if e != nil {
+			cleanup()
+			_ = os.Remove(keyPath)
+			return nil, func() {}, e
+		}
+		if e = ValidatePasswordFile(keyPath); e != nil {
+			cleanup()
+			_ = os.Remove(keyPath)
+			return nil, func() {}, e
+		}
+		env = append(env, "RESTIC_SFTP_COMMAND=ssh -i "+keyPath+" -o IdentitiesOnly=yes -o BatchMode=yes")
+		prior := cleanup
+		cleanup = func() { prior(); _ = os.Remove(keyPath) }
+	}
+	return env, cleanup, nil
 }
 
 func filteredEnv(in []string) []string {

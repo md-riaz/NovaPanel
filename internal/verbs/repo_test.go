@@ -24,6 +24,8 @@ type resticTestRunner struct {
 	args                     []string
 	password, access, secret string
 	mode                     os.FileMode
+	bundlePath               string
+	bundleErr                error
 }
 
 func (r *resticTestRunner) Run(_ context.Context, _ string, args []string, o exec.RunOpts) ([]byte, []byte, int, error) {
@@ -49,10 +51,52 @@ func (r *resticTestRunner) Run(_ context.Context, _ string, args []string, o exe
 	if len(args) >= 2 && args[len(args)-2] == "cat" && args[len(args)-1] == "config" {
 		return nil, nil, 0, nil
 	}
+	for _, arg := range args {
+		if arg == "backup" {
+			r.bundlePath = args[len(args)-1]
+			r.bundleErr = inspectSelfBackup(r.bundlePath, r.password)
+			return []byte(`{"message_type":"summary","snapshot_id":"snapshot-123"}`), nil, 0, nil
+		}
+	}
 	if r.calls > 1 {
 		return nil, []byte("repository already initialized"), 1, errors.New("exit")
 	}
 	return nil, nil, 0, nil
+}
+
+func inspectSelfBackup(root, password string) error {
+	st, err := os.Stat(root)
+	if err != nil {
+		return err
+	}
+	if st.Mode().Perm() != 0700 {
+		return errors.New("staging directory not mode 0700")
+	}
+	for _, p := range []string{"panel.db", "agent.toml", "seal.key", "acme/acme:account:staging.json"} {
+		st, err := os.Stat(filepath.Join(root, p))
+		if err != nil {
+			return err
+		}
+		if st.Mode().Perm() != 0600 {
+			return errors.New("staged file not mode 0600: " + p)
+		}
+	}
+	return filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(b), password) {
+			return errors.New("repo password present in bundle")
+		}
+		return nil
+	})
 }
 
 func TestRepoCreateListDeleteAndClaim(t *testing.T) {

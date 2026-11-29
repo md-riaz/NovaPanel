@@ -30,6 +30,7 @@ const (
 )
 
 type Config struct {
+	ConfigPath           string         `toml:"-"`
 	WebListen            string         `toml:"-"`
 	WebListenState       WebListenState `toml:"-"`
 	UploadsDir           string         `toml:"uploads_dir"`
@@ -95,6 +96,7 @@ func load(path, webListenPath string, flags map[string]string) (Config, error) {
 	if path == "" {
 		path = DefaultPath
 	}
+	c.ConfigPath = path
 	data, e := os.ReadFile(path)
 	if e != nil && !os.IsNotExist(e) {
 		return c, e

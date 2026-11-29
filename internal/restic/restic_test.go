@@ -100,3 +100,31 @@ func TestInitExitCodes(t *testing.T) {
 		})
 	}
 }
+
+type backupRunner struct {
+	args []string
+	opts exec.RunOpts
+}
+
+func (f *backupRunner) Run(_ context.Context, _ string, args []string, o exec.RunOpts) ([]byte, []byte, int, error) {
+	f.args = append([]string(nil), args...)
+	f.opts = o
+	return []byte(`{"message_type":"summary","snapshot_id":"abc123"}`), nil, 0, nil
+}
+func TestBackupUsesPasswordFileAndReturnsSnapshot(t *testing.T) {
+	f := &backupRunner{}
+	c := New(f)
+	c.TempDir = t.TempDir()
+	id, err := c.Backup(context.Background(), Repo{Kind: "local", Location: "/repo"}, "repo-password", Credentials{}, "/tmp/stage")
+	if err != nil || id != "abc123" {
+		t.Fatalf("snapshot=%q err=%v", id, err)
+	}
+	for _, arg := range f.args {
+		if arg == "repo-password" {
+			t.Fatal("password passed on argv")
+		}
+	}
+	if envValue(f.opts.Env, "RESTIC_PASSWORD_FILE") == "" {
+		t.Fatal("password file env missing")
+	}
+}

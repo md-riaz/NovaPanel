@@ -26,9 +26,13 @@ func runWithInput(ctx context.Context, args []string, in io.Reader, out io.Write
 		return err
 	}
 	if f.NArg() < 1 {
-		return fmt.Errorf("usage: novapanelctl [-socket path] ping|agent.info|service.status UNIT|service.restart UNIT")
+		return fmt.Errorf("usage: novapanelctl [-socket path] ping|agent.info|service.status UNIT|service.restart UNIT|backup-config")
 	}
 	var callArgs any = struct{}{}
+	verb := f.Arg(0)
+	if verb == "backup-config" {
+		verb = "panel.backup_config"
+	}
 	if *stdinArgs {
 		if f.NArg() != 1 {
 			return fmt.Errorf("unexpected arguments")
@@ -44,6 +48,10 @@ func runWithInput(ctx context.Context, args []string, in io.Reader, out io.Write
 		callArgs = json.RawMessage(b)
 	} else {
 		switch f.Arg(0) {
+		case "backup-config":
+			if f.NArg() != 1 {
+				return fmt.Errorf("unexpected arguments")
+			}
 		case "service.status", "service.restart":
 			if f.NArg() != 2 {
 				return fmt.Errorf("service verb requires one unit")
@@ -68,7 +76,7 @@ func runWithInput(ctx context.Context, args []string, in io.Reader, out io.Write
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
-	reply, callErr := c.Call(ctx, f.Arg(0), callArgs, "")
+	reply, callErr := c.Call(ctx, verb, callArgs, "")
 	if reply.ID != "" {
 		if err := rpc.Encode(out, reply); err != nil {
 			return err

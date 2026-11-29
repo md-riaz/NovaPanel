@@ -157,10 +157,11 @@ for an operator to complete — it does not auto-reswap.
 
 **Self-backup chicken-and-egg (resolves B20).** `panel.backup_config` backs up **`panel.db` +
 `/etc/novapanel/agent.toml` + `seal.key` + the ACME account key** to a **dedicated panel repo**. The
-circularity (DB holds sealed repo creds; `seal.key` unseals them) is broken by: the panel repo's
-password is generated and **shown once to the operator at setup, stored out-of-band** (never inside
-any restic repo). Restore order: install binary → restore agent.toml + **seal.key** → restic-restore
-the panel repo using the out-of-band password → restore panel.db → ACME keys → per-site data.
+ circularity (DB holds sealed repo creds; `seal.key` unseals them) is broken by: the panel repo's
+ password is generated and **shown once to the operator at setup, stored out-of-band** (never inside
+ any restic repo). Restore order: install binary → restore `agent.toml` + **seal.key** → restore the
+ panel Restic repository using its out-of-band password → restore `panel.db` → restore ACME account
+ keys → restore site data and databases → restore firewall state → restore cron jobs and timers.
 - **Panel repo setup (decided).** The dedicated panel repo is created via **`repo.create{role:'panel'}`**
   (03) — **exactly one** panel repo allowed (`conflict` if one exists); `repo.list` exposes `role`
   (02 `repos.role`). Its generated password rides the show-once claim **and** must be stored out-of-band
