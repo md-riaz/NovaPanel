@@ -3,6 +3,7 @@ package verbs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"novapanel/internal/agent"
@@ -12,6 +13,18 @@ import (
 	"novapanel/internal/secret"
 	"novapanel/internal/store"
 )
+
+type purgeErrorProvider struct {
+	dns.Provider
+	err error
+}
+
+func (p *purgeErrorProvider) Purge(ctx context.Context, zone string, urls []string) error {
+	if p.err != nil {
+		return p.err
+	}
+	return p.Provider.Purge(ctx, zone, urls)
+}
 
 func TestDNSValidation(t *testing.T) {
 	tests := []struct {
@@ -129,11 +142,12 @@ func TestDNSPurgeExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := &dns.Fake{}
+	provider := &purgeErrorProvider{Provider: fake}
 	a := &agent.Agent{Store: s, Secret: sealer, DNSProvider: func(token string, zones map[string]string) dns.Provider {
 		if token != "purge-token" || zones["example.com"] != "zone" {
 			t.Fatal("incorrect provider binding")
 		}
-		return fake
+		return provider
 	}}
 	for _, urls := range [][]string{nil, {"https://example.com/a"}} {
 		raw, _ := json.Marshal(dnsPurgeArgs{Zone: "example.com", URLs: urls})
@@ -152,5 +166,11 @@ func TestDNSPurgeExecution(t *testing.T) {
 	}
 	if _, err := (dnsState{a}).zone(ctx, "unknown.example"); err == nil {
 		t.Fatal("missing zone accepted")
+	}
+	provider.err = context.DeadlineExceeded
+	raw, _ := json.Marshal(dnsPurgeArgs{Zone: "example.com"})
+	j := &jobs.Job{Verb: "dns.purge", ObjectKey: "zone:example.com", Args: raw}
+	if err := (dnsState{a}).execute(ctx, j); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline error was not preserved: %v", err)
 	}
 }

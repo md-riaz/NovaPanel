@@ -373,6 +373,9 @@ func (d dnsState) execute(ctx context.Context, j *jobs.Job) error {
 			return err
 		}
 		if err := p.Purge(ctx, zone, v.URLs); err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
 			return rpc.Errf("agent_error", "DNS purge unavailable")
 		}
 		j.Result = json.RawMessage(`{}`)
