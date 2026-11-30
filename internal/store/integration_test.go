@@ -32,12 +32,12 @@ func TestSetCloudflareIntegrationRotatesAndProtectsZones(t *testing.T) {
 		t.Fatal(err)
 	}
 	next, _ := id.New()
-	again, err := s.SetCloudflareIntegration(ctx, next, seal("second-token"), map[string]string{"example.com": "new", "other.example": "other-id"})
+	again, err := s.SetCloudflareIntegration(ctx, next, seal("second-token"), map[string]string{"example.com": "old", "other.example": "other-id"})
 	if err != nil || again != owner {
 		t.Fatalf("re-set integration: %v", err)
 	}
 	zone, err := s.DNSZoneByName(ctx, "example.com")
-	if err != nil || zone.IntegrationID != owner || zone.ProviderZoneID != "new" {
+	if err != nil || zone.IntegrationID != owner || zone.ProviderZoneID != "old" {
 		t.Fatal("zone mapping lost")
 	}
 	parent, err := s.DNSZoneForDomain(ctx, "www.example.com")
@@ -64,7 +64,7 @@ func TestSetCloudflareIntegrationRotatesAndProtectsZones(t *testing.T) {
 	if _, err = s.SetCloudflareIntegration(ctx, otherOwner, seal("other-token"), map[string]string{"separate.example": "separate"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.SetCloudflareIntegration(ctx, next, seal("third-token"), map[string]string{"example.com": "changed", "separate.example": "changed"}); !errors.Is(err, ErrZoneManaged) {
+	if _, err = s.SetCloudflareIntegration(ctx, next, seal("third-token"), map[string]string{"example.com": "old", "separate.example": "changed"}); !errors.Is(err, ErrZoneManaged) {
 		t.Fatalf("two owners accepted: %v", err)
 	}
 	foreign, _ := id.New()
@@ -75,7 +75,7 @@ func TestSetCloudflareIntegrationRotatesAndProtectsZones(t *testing.T) {
 	if _, err = s.db.ExecContext(ctx, "INSERT INTO dns_zones(id,integration_id,zone,provider_zone_id,created) VALUES(?,?,?,?,1)", foreignZone, foreign, "foreign.example", "foreign-id"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.SetCloudflareIntegration(ctx, next, seal("third-token"), map[string]string{"example.com": "changed", "foreign.example": "changed"}); !errors.Is(err, ErrZoneManaged) {
+	if _, err = s.SetCloudflareIntegration(ctx, next, seal("third-token"), map[string]string{"example.com": "old", "foreign.example": "changed"}); !errors.Is(err, ErrZoneManaged) {
 		t.Fatalf("foreign zone: %v", err)
 	}
 	saved, err = s.DNSCredential(ctx, owner)
@@ -87,8 +87,19 @@ func TestSetCloudflareIntegrationRotatesAndProtectsZones(t *testing.T) {
 		t.Fatal("conflict rotated token")
 	}
 	zone, err = s.DNSZoneByName(ctx, "example.com")
-	if err != nil || zone.ProviderZoneID != "new" {
+	if err != nil || zone.ProviderZoneID != "old" {
 		t.Fatal("conflict changed mapping")
+	}
+	if _, err = s.SetCloudflareIntegration(ctx, next, seal("third-token"), map[string]string{"example.com": "different"}); !errors.Is(err, ErrProviderZoneMismatch) {
+		t.Fatalf("provider identity rebound: %v", err)
+	}
+	saved, err = s.DNSCredential(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err = sealer.Open(secret.Sealed{Nonce: saved.Nonce, Ciphertext: saved.Ciphertext})
+	if err != nil || string(plain) != "second-token" {
+		t.Fatal("provider mismatch rotated token")
 	}
 }
 
@@ -201,7 +212,7 @@ func TestRotateIntegrationTokenRejectsZoneSetChange(t *testing.T) {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO dns_zones(id,integration_id,zone,provider_zone_id,created) VALUES(?,?,?,?,?)`, "01J00000000000000000000000", integrationID, "other.example", "other-id", 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RotateIntegrationToken(ctx, integrationID, []string{"example.com"}, ACMESealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext}); !errors.Is(err, ErrIntegrationZoneSetChanged) {
+	if err := s.RotateIntegrationToken(ctx, integrationID, map[string]string{"example.com": "zone-id"}, ACMESealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext}); !errors.Is(err, ErrIntegrationZoneSetChanged) {
 		t.Fatalf("rotation after zone set change: %v", err)
 	}
 }

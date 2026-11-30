@@ -105,15 +105,21 @@ func integrationRotate(ctx context.Context, a *agent.Agent, args any) (any, erro
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}
 	defer globalUnlock()
-	zones, err := a.Store.IntegrationZones(ctx, v.IntegrationID)
+	bindings, err := a.Store.IntegrationZoneBindings(ctx, v.IntegrationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, rpc.Errf("not_found", "Integration not found")
 	}
 	if err != nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}
-	if len(zones) == 0 {
+	if len(bindings) == 0 {
 		return nil, rpc.Errf("not_found", "Integration not found")
+	}
+	zones := make([]string, 0, len(bindings))
+	storedIDs := make(map[string]string, len(bindings))
+	for _, binding := range bindings {
+		zones = append(zones, binding.Zone)
+		storedIDs[binding.Zone] = binding.ProviderZoneID
 	}
 	unlock, err := dnsLockSet(ctx, v.IntegrationID, zones)
 	if err != nil {
@@ -125,7 +131,7 @@ func integrationRotate(ctx context.Context, a *agent.Agent, args any) (any, erro
 		return nil, rpc.Errf("precondition_failed", "Cloudflare zone access check failed")
 	}
 	for _, zone := range zones {
-		if zoneIDs[zone] == "" {
+		if zoneIDs[zone] == "" || zoneIDs[zone] != storedIDs[zone] {
 			return nil, rpc.Errf("precondition_failed", "Cloudflare zone access check failed")
 		}
 	}
@@ -133,10 +139,10 @@ func integrationRotate(ctx context.Context, a *agent.Agent, args any) (any, erro
 	if err != nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}
-	if err = a.Store.RotateIntegrationToken(ctx, v.IntegrationID, zones, store.ACMESealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext}); errors.Is(err, sql.ErrNoRows) {
+	if err = a.Store.RotateIntegrationToken(ctx, v.IntegrationID, zoneIDs, store.ACMESealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext}); errors.Is(err, sql.ErrNoRows) {
 		return nil, rpc.Errf("not_found", "Integration not found")
-	} else if errors.Is(err, store.ErrIntegrationZoneSetChanged) {
-		return nil, rpc.Errf("conflict", "Integration zones changed during rotation")
+	} else if errors.Is(err, store.ErrIntegrationZoneSetChanged) || errors.Is(err, store.ErrProviderZoneMismatch) {
+		return nil, rpc.Errf("precondition_failed", "Integration zone binding changed during rotation")
 	} else if err != nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}
@@ -164,20 +170,33 @@ func integrationSet(ctx context.Context, a *agent.Agent, args any) (any, error) 
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}
 	lockZones := append([]string(nil), v.Zones...)
+	storedIDs := map[string]string{}
 	if selected != "" {
 		integrationID = selected
-		existing, e := a.Store.IntegrationZones(ctx, selected)
+		existing, e := a.Store.IntegrationZoneBindings(ctx, selected)
 		if e != nil {
 			return nil, rpc.Errf("agent_error", "Integration unavailable")
 		}
-		lockZones = append(lockZones, existing...)
+		for _, binding := range existing {
+			lockZones = append(lockZones, binding.Zone)
+			storedIDs[binding.Zone] = binding.ProviderZoneID
+		}
 	}
+	requested := map[string]bool{}
+	probeZones := make([]string, 0, len(lockZones))
+	for _, zone := range lockZones {
+		if !requested[zone] {
+			requested[zone] = true
+			probeZones = append(probeZones, zone)
+		}
+	}
+	lockZones = probeZones
 	unlock, err := dnsLockSet(ctx, integrationID, lockZones)
 	if err != nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}
 	defer unlock()
-	zoneIDs, err := a.ProbeDNS(ctx, v.Token, v.Zones)
+	zoneIDs, err := a.ProbeDNS(ctx, v.Token, lockZones)
 	if err != nil {
 		return nil, rpc.Errf("precondition_failed", "Cloudflare zone access check failed")
 	}
@@ -185,17 +204,20 @@ func integrationSet(ctx context.Context, a *agent.Agent, args any) (any, error) 
 	if err != nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}
-	if len(zoneIDs) != len(v.Zones) {
+	if len(zoneIDs) != len(requested) {
 		return nil, rpc.Errf("precondition_failed", "Cloudflare zone access check failed")
 	}
-	for _, zone := range v.Zones {
-		if zoneIDs[zone] == "" {
+	for zone := range requested {
+		if zoneIDs[zone] == "" || (storedIDs[zone] != "" && zoneIDs[zone] != storedIDs[zone]) {
 			return nil, rpc.Errf("precondition_failed", "Cloudflare zone access check failed")
 		}
 	}
 	integrationID, err = a.Store.SetCloudflareIntegration(ctx, integrationID, store.ACMESealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext}, zoneIDs)
 	if errors.Is(err, store.ErrZoneManaged) {
 		return nil, rpc.Errf("conflict", "zone managed by another integration")
+	}
+	if errors.Is(err, store.ErrProviderZoneMismatch) {
+		return nil, rpc.Errf("precondition_failed", "Integration zone binding changed")
 	}
 	if err != nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")

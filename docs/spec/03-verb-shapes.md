@@ -170,15 +170,15 @@ firewall.revert{pending_id}                             → {}       # MFA; reve
 
 ## dns (Phase 7)
 ```
-integration.set{kind:'cloudflare', token, zones:[string]} → {integration_id}   # token sealed; MFA
+integration.set{kind:'cloudflare', token, zones:[string]} → {integration_id}   # token sealed; MFA; probes all existing + requested zones; existing provider zone identities are immutable
 integration.delete{integration_id} → {}   # MFA; managed record set must be empty; atomically unregisters local zones + sealed token by stable integration ULID, never deletes provider objects
-integration.rotate{integration_id, token} → {}   # MFA; stable integration ULID; lock and probe unchanged existing zones before atomically replacing the sealed token
+integration.rotate{integration_id, token} → {}   # MFA; stable integration ULID; require complete probes matching stored provider zone IDs before atomically replacing the sealed token
 dns.record.create{zone, type, name, value, ttl?:int, priority?:int, proxied?:bool} → job → {record_id}
 dns.record.update{zone, record_id, …}                   → job → {}
 dns.record.delete{zone, record_id}                      → job → {}
 dns.record.list{zone}                                   → {records:[{id,type,name,value,ttl,proxied}]}
 dns.verify{domain}                                      → {points_here:bool, method:'resolver'|'provider'}
-dns.purge{zone, urls?:[string]}                         → job → {}
+dns.purge{zone, urls?:[string]}                         → job → {}  # URLs must belong to zone; empty means whole zone (phase 7 D5)
 ```
 
 ## modules / webhooks (Phase 8–9)

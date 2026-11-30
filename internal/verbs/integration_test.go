@@ -208,6 +208,64 @@ func TestIntegrationSetAdoptsSingleOwnerAndRejectsSplitOwners(t *testing.T) {
 	}
 }
 
+func TestIntegrationSetRequiresCompleteStableProviderBindings(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	sealer, err := secret.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &agent.Agent{Store: s, Secret: sealer, ProbeDNS: func(_ context.Context, _ string, zones []string) (map[string]string, error) {
+		return map[string]string{"one.example": "one-id", "two.example": "two-id"}, nil
+	}}
+	created, err := integrationSet(ctx, a, &integrationSetArgs{Kind: "cloudflare", Token: "old", Zones: []string{"one.example", "two.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	integrationID := created.(struct {
+		IntegrationID string `json:"integration_id"`
+	}).IntegrationID
+	assertOldToken := func() {
+		sealed, e := s.DNSCredential(ctx, integrationID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		plain, e := sealer.Open(secret.Sealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext})
+		if e != nil || string(plain) != "old" {
+			t.Fatal("failed set changed shared token")
+		}
+	}
+	assertPrecondition := func(err error) {
+		var coded *rpc.CodedError
+		if !errors.As(err, &coded) || coded.Code != "precondition_failed" {
+			t.Fatalf("binding failure: %v", err)
+		}
+	}
+	a.ProbeDNS = func(_ context.Context, _ string, zones []string) (map[string]string, error) {
+		if len(zones) != 3 {
+			t.Fatalf("set did not probe existing plus requested zones: %v", zones)
+		}
+		return map[string]string{"one.example": "one-id", "new.example": "new-id"}, nil
+	}
+	_, err = integrationSet(ctx, a, &integrationSetArgs{Kind: "cloudflare", Token: "subset", Zones: []string{"one.example", "new.example"}})
+	assertPrecondition(err)
+	assertOldToken()
+	a.ProbeDNS = func(_ context.Context, _ string, _ []string) (map[string]string, error) {
+		return map[string]string{"one.example": "different-id", "two.example": "two-id"}, nil
+	}
+	_, err = integrationSet(ctx, a, &integrationSetArgs{Kind: "cloudflare", Token: "mismatch", Zones: []string{"one.example"}})
+	assertPrecondition(err)
+	assertOldToken()
+	zone, err := s.DNSZoneByName(ctx, "one.example")
+	if err != nil || zone.ProviderZoneID != "one-id" {
+		t.Fatal("failed set rebound provider zone")
+	}
+}
+
 func TestIntegrationRotateAndDelete(t *testing.T) {
 	ctx := context.Background()
 	s, err := store.Open(":memory:")
@@ -234,6 +292,29 @@ func TestIntegrationRotateAndDelete(t *testing.T) {
 	integrationID := created.(struct {
 		IntegrationID string `json:"integration_id"`
 	}).IntegrationID
+	a.ProbeDNS = func(_ context.Context, _ string, _ []string) (map[string]string, error) {
+		return map[string]string{"example.com": "different-zone"}, nil
+	}
+	if _, err = integrationRotate(ctx, a, &integrationRotateArgs{IntegrationID: integrationID, Token: "mismatch"}); err == nil {
+		t.Fatal("rotation rebound provider zone")
+	} else {
+		var coded *rpc.CodedError
+		if !errors.As(err, &coded) || coded.Code != "precondition_failed" {
+			t.Fatalf("provider mismatch: %v", err)
+		}
+	}
+	sealed, err := s.DNSCredential(ctx, integrationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := sealer.Open(secret.Sealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext})
+	if err != nil || string(plain) != "old" {
+		t.Fatal("provider mismatch rotated token")
+	}
+	a.ProbeDNS = func(_ context.Context, _ string, zones []string) (map[string]string, error) {
+		probes++
+		return map[string]string{"example.com": "zone"}, nil
+	}
 	unlock, err := dnsLockSet(ctx, integrationID, []string{"example.com"})
 	if err != nil {
 		t.Fatal(err)
@@ -256,11 +337,11 @@ func TestIntegrationRotateAndDelete(t *testing.T) {
 	if probes != 2 {
 		t.Fatalf("rotation probe count: %d", probes)
 	}
-	sealed, err := s.DNSCredential(ctx, integrationID)
+	sealed, err = s.DNSCredential(ctx, integrationID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := sealer.Open(secret.Sealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext})
+	plain, err = sealer.Open(secret.Sealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext})
 	if err != nil || string(plain) != "new" {
 		t.Fatal("rotated token not stored sealed")
 	}

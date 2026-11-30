@@ -88,9 +88,19 @@ func TestDNSSecretMatrix(t *testing.T) {
 		}
 		return reply
 	}
+	missing := call("dns.purge", map[string]any{"zone": "example.com"})
+	if missing.OK || missing.Code != "not_found" {
+		t.Fatalf("missing integration: %+v", missing)
+	}
 	setup := call("integration.set", integrationSetArgs{Kind: "cloudflare", Token: token, Zones: []string{"example.com"}})
 	if !setup.OK {
 		t.Fatalf("integration: %+v", setup)
+	}
+	for _, caller := range []rpc.Caller{{Kind: "user", Role: "viewer", Session: "viewer"}, {Kind: "token", Session: "token", Scopes: []string{"dns:read"}}} {
+		reply := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "dns.purge", Args: json.RawMessage(`{"zone":"example.com"}`)})
+		if reply.Code != "forbidden" {
+			t.Fatalf("purge authorization: %+v", reply)
+		}
 	}
 	verified := call("dns.verify", map[string]string{"domain": "example.com"})
 	if !verified.OK || strings.Contains(verified.Error, token) {
@@ -141,6 +151,27 @@ func TestDNSSecretMatrix(t *testing.T) {
 		}
 		t.Fatal("job timeout")
 		return store.Job{}
+	}
+	for _, args := range []map[string]any{{"zone": "BAD"}, {"zone": "example.com", "urls": []string{"ftp://example.com"}}} {
+		if reply := call("dns.purge", args); reply.OK || reply.Code != "invalid_argument" {
+			t.Fatalf("invalid purge: %+v", reply)
+		}
+	}
+	if reply := call("dns.purge", map[string]any{"zone": "missing.example"}); reply.OK || reply.Code != "not_found" {
+		t.Fatalf("missing zone: %+v", reply)
+	}
+	for _, urls := range [][]string{nil, {"https://example.com/a?x=1"}} {
+		job := wait(call("dns.purge", map[string]any{"zone": "example.com", "urls": urls}), "done")
+		if string(job.Result) != "{}" {
+			t.Fatalf("purge result: %s", job.Result)
+		}
+	}
+	if len(fake.Purges["example.com"]) != 2 || len(fake.Purges["example.com"][0]) != 0 || len(fake.Purges["example.com"][1]) != 1 || fake.Purges["example.com"][1][0] != "https://example.com/a?x=1" {
+		t.Fatal("incorrect purge requests")
+	}
+	for _, caller := range []rpc.Caller{{Kind: "user", Role: "admin", Session: "admin"}, {Kind: "token", Session: "token", Scopes: []string{"dns:write"}}} {
+		reply := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "dns.purge", Args: json.RawMessage(`{"zone":"example.com"}`)})
+		wait(reply, "done")
 	}
 	created := wait(call("dns.record.create", map[string]any{"zone": "example.com", "type": "A", "name": "www.example.com", "value": "192.0.2.1"}), "done")
 	var result struct {
@@ -199,6 +230,9 @@ func TestDNSSecretMatrix(t *testing.T) {
 	var events int
 	if err = db.QueryRow("SELECT count(*) FROM events WHERE verb LIKE 'dns.record.%'").Scan(&events); err != nil || events < 4 {
 		t.Fatal("missing DNS audit events")
+	}
+	if err = db.QueryRow("SELECT count(*) FROM events WHERE verb = 'dns.purge'").Scan(&events); err != nil || events < 2 {
+		t.Fatal("missing purge audit events")
 	}
 	for _, path := range []string{dbPath, dbPath + "-wal", auditPath} {
 		data, err := os.ReadFile(path)
