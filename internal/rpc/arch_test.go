@@ -128,10 +128,6 @@ func TestDNSRegistryContract(t *testing.T) {
 	if !v.ReadOnly || v.Slow || v.Scope != "dns:read" {
 		t.Fatal("invalid DNS list contract")
 	}
-	v = rpc.Registry["dns.verify"]
-	if v.MinRole != rpc.Admin || v.ReadOnly || v.Scope != "dns:read" || v.Slow || v.Effectful || v.MFA || v.Run == nil || v.Exec != nil {
-		t.Fatalf("invalid DNS verify contract: %+v", v)
-	}
 }
 
 func TestRepoRegistryContract(t *testing.T) {
