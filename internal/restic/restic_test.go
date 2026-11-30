@@ -23,6 +23,8 @@ type fakeRunner struct {
 	passwordFile  string
 	passwordMode  os.FileMode
 	passwordValue string
+	keyMode       os.FileMode
+	keyValue      string
 }
 
 type scriptedRunner struct {
@@ -57,7 +59,7 @@ func TestBackupDBStreamCommandFailureLockRetryAndSecrets(t *testing.T) {
 			r := &scriptedRunner{codes: tc.codes}
 			c := New(r)
 			c.TempDir = t.TempDir()
-			sid, _, err := c.BackupDBStream(context.Background(), Repo{Kind: "local", Location: "/repo"}, "pw-secret", Credentials{}, "db_name", "panel")
+			sid, _, err := c.BackupDBStream(context.Background(), Repo{Kind: "local", Location: "/repo"}, "pw-secret", Credentials{}, "db_name", "panel", "backup-id:test-backup")
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err=%v", err)
 			}
@@ -65,7 +67,7 @@ func TestBackupDBStreamCommandFailureLockRetryAndSecrets(t *testing.T) {
 				t.Fatalf("calls=%d want=%d", len(r.args), tc.wantCalls)
 			}
 			joined := fmt.Sprint(r.args)
-			for _, want := range []string{"--stdin-from-command", "mysqldump", "--single-transaction", "--routines", "--triggers", "--events", "db_name"} {
+			for _, want := range []string{"--tag backup-id:test-backup", "--stdin-from-command", "mysqldump", "--single-transaction", "--routines", "--triggers", "--events", "db_name"} {
 				if !strings.Contains(joined, want) {
 					t.Errorf("missing %q in %s", want, joined)
 				}
@@ -187,10 +189,56 @@ func (f *fakeRunner) Run(_ context.Context, _ string, args []string, o exec.RunO
 	if b, e := os.ReadFile(f.passwordFile); e == nil {
 		f.passwordValue = string(b)
 	}
+	for i, arg := range args {
+		if arg == "-o" && i+1 < len(args) && strings.HasPrefix(args[i+1], "sftp.args=") {
+			fields := strings.Fields(strings.TrimPrefix(args[i+1], "sftp.args="))
+			for i := 0; i+1 < len(fields); i++ {
+				if fields[i] == "-i" {
+					p := fields[i+1]
+					if st, e := os.Stat(p); e == nil {
+						f.keyMode = st.Mode().Perm()
+					}
+					if b, e := os.ReadFile(p); e == nil {
+						f.keyValue = string(b)
+					}
+				}
+			}
+		}
+	}
 	if len(args) >= 2 && args[len(args)-2] == "cat" && args[len(args)-1] == "config" {
 		return nil, nil, 0, nil
 	}
 	return nil, []byte(f.stderr), f.code, f.err
+}
+
+func TestInitSFTPKeyPassedByTempPathOnly(t *testing.T) {
+	d := t.TempDir()
+	f := &fakeRunner{}
+	key := "PRIVATE KEY DATA"
+	c := New(f)
+	c.TempDir = d
+	if err := c.Init(context.Background(), Repo{Kind: "sftp", Location: "sftp:user@host:/repo"}, "pw", Credentials{SSHKey: key}); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(f.args, " ")
+	if strings.Contains(joined, key) || !strings.Contains(joined, "sftp.args=-i ") || !strings.Contains(joined, "BatchMode=yes") {
+		t.Fatalf("unexpected argv: %q", joined)
+	}
+	if f.keyMode != 0600 || f.keyValue != key {
+		t.Fatalf("key temp custody mode=%o value=%q", f.keyMode, f.keyValue)
+	}
+	keyOption := ""
+	for i, arg := range f.args {
+		if arg == "-o" && i+1 < len(f.args) && strings.HasPrefix(f.args[i+1], "sftp.args=") {
+			keyOption = f.args[i+1]
+		}
+	}
+	if keyOption == "" {
+		t.Fatal("sftp.args option missing")
+	}
+	if _, err := os.Stat(strings.Fields(strings.TrimPrefix(keyOption, "sftp.args="))[1]); !os.IsNotExist(err) {
+		t.Fatalf("key file not cleaned: %v", err)
+	}
 }
 func envValue(env []string, key string) string {
 	for _, v := range env {

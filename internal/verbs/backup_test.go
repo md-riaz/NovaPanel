@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -39,6 +40,25 @@ func TestBackupRestoreErrorDoesNotExposeSecret(t *testing.T) {
 	got := secret.RedactText(fmt.Sprint(err))
 	if strings.Contains(got, "restore-secret") {
 		t.Fatalf("secret leaked in restore error: %s", got)
+	}
+}
+
+func TestBackupRestoreAppliesMaintenanceBeforeAndAfterSwap(t *testing.T) {
+	var events []string
+	err := backupRestoreWithMaintenance("site", func(enabled bool) error {
+		if enabled {
+			events = append(events, "maintenance-on")
+		} else {
+			events = append(events, "maintenance-off")
+		}
+		return nil
+	}, func() error { events = append(events, "nginx-apply"); return nil }, func() error { events = append(events, "swap"); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"maintenance-on", "nginx-apply", "swap", "maintenance-off", "nginx-apply"}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("events=%v want=%v", events, want)
 	}
 }
 

@@ -18,7 +18,11 @@ var validRestoreTable = regexp.MustCompile(`^[A-Za-z0-9_$]{1,64}$`)
 // expected to create. Identifiers are validated before they reach SQL.
 func ExpectedRestoreTables(dump []byte) ([]string, error) {
 	seen := map[string]bool{}
-	for _, m := range dumpCreateTable.FindAllSubmatch(dump, -1) {
+	for _, stmt := range topLevelRestoreStatements(string(dump)) {
+		m := dumpCreateTable.FindStringSubmatch(stmt)
+		if m == nil {
+			continue
+		}
 		name := string(m[1])
 		if !validRestoreTable.MatchString(name) {
 			return nil, fmt.Errorf("unsafe table name in restore dump")
@@ -34,6 +38,95 @@ func ExpectedRestoreTables(dump []byte) ([]string, error) {
 		return nil, fmt.Errorf("restore dump contains no tables")
 	}
 	return out, nil
+}
+
+// topLevelRestoreStatements removes SQL comments and skips stored-program bodies.
+func topLevelRestoreStatements(sql string) []string {
+	var out []string
+	var stmt strings.Builder
+	quote, delimiter := byte(0), ";"
+	routine, bodyDepth := false, 0
+	for i := 0; i < len(sql); {
+		if quote == 0 && strings.HasPrefix(strings.ToUpper(sql[i:]), "DELIMITER ") {
+			j := strings.IndexByte(sql[i:], '\n')
+			if j < 0 {
+				break
+			}
+			delimiter = strings.TrimSpace(sql[i+10 : i+j])
+			i += j + 1
+			continue
+		}
+		if quote == 0 && strings.HasPrefix(sql[i:], "--") {
+			if j := strings.IndexByte(sql[i:], '\n'); j >= 0 {
+				i += j + 1
+				continue
+			}
+			break
+		}
+		if quote == 0 && strings.HasPrefix(sql[i:], "/*") {
+			if j := strings.Index(sql[i+2:], "*/"); j >= 0 {
+				i += j + 4
+				continue
+			}
+			break
+		}
+		c := sql[i]
+		if quote != 0 {
+			stmt.WriteByte(c)
+			if c == quote {
+				if i+1 < len(sql) && sql[i+1] == quote {
+					stmt.WriteByte(sql[i+1])
+					i += 2
+					continue
+				}
+				quote = 0
+			}
+			if c == '\\' && i+1 < len(sql) {
+				stmt.WriteByte(sql[i+1])
+				i += 2
+				continue
+			}
+			i++
+			continue
+		}
+		if c == '\'' || c == '"' || c == '`' {
+			quote = c
+			stmt.WriteByte(c)
+			i++
+			continue
+		}
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(stmt.String())), "CREATE ") && !routine {
+			u := strings.ToUpper(strings.TrimSpace(stmt.String()))
+			routine = strings.HasPrefix(u, "CREATE PROCEDURE") || strings.HasPrefix(u, "CREATE FUNCTION") || strings.HasPrefix(u, "CREATE TRIGGER") || strings.HasPrefix(u, "CREATE EVENT")
+		}
+		if routine && (c == 'B' || c == 'b') && strings.HasPrefix(strings.ToUpper(sql[i:]), "BEGIN") {
+			bodyDepth++
+			stmt.WriteString(sql[i : i+5])
+			i += 5
+			continue
+		}
+		if routine && (c == 'E' || c == 'e') && strings.HasPrefix(strings.ToUpper(sql[i:]), "END") {
+			bodyDepth--
+			stmt.WriteString(sql[i : i+3])
+			i += 3
+			continue
+		}
+		if strings.HasPrefix(sql[i:], delimiter) {
+			if !routine || bodyDepth <= 0 {
+				if !routine {
+					out = append(out, stmt.String())
+				}
+				stmt.Reset()
+				routine = false
+				bodyDepth = 0
+			}
+			i += len(delimiter)
+			continue
+		}
+		stmt.WriteByte(c)
+		i++
+	}
+	return out
 }
 
 func restoreSchemaTables(ctx context.Context, runner exec.Runner, schema string) ([]string, error) {

@@ -171,11 +171,35 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	if denied.Code != "forbidden" {
 		t.Fatalf("delete without MFA: %+v", denied)
 	}
+	if e = s.RecordBackup(ctx, store.Backup{ID: "backup1", RepoID: result["repo_id"], TargetKind: "db", TargetRef: "db1", State: "complete", SnapshotID: "snap1", Created: now}); e != nil {
+		t.Fatalf("record backup: %v", e)
+	}
 	del := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.delete", Args: json.RawMessage(`{"repo_id":"` + result["repo_id"] + `"}`)})
 	if !del.OK {
 		t.Fatalf("delete: %+v", del)
 	}
 	if _, e = s.RepoByID(ctx, result["repo_id"]); !errors.Is(e, sql.ErrNoRows) {
 		t.Fatalf("repo remains or lookup failed: %v", e)
+	}
+	queuedCreate := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.create", Args: json.RawMessage(`{"name":"queued-after-delete","kind":"local","location":"/srv/restic/queued"}`)})
+	if !queuedCreate.OK {
+		t.Fatalf("queued create admission: %+v", queuedCreate)
+	}
+	queuedRepo := queuedCreate.Data.(jobs.EnqueueResult)
+	reservationID := strings.TrimPrefix(queuedRepo.Job.ObjectKey, "repo:")
+	queuedDelete := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.delete", Args: json.RawMessage(`{"repo_id":"` + reservationID + `"}`)})
+	if !queuedDelete.OK {
+		t.Fatalf("delete queued repo: %+v", queuedDelete)
+	}
+	callsBefore := runner.calls
+	queuedJob, err := s.StartJob(ctx, queuedRepo.Job.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = server.ExecuteJob(ctx, &queuedJob); err == nil {
+		t.Fatal("queued create succeeded after deletion")
+	}
+	if runner.calls != callsBefore {
+		t.Fatalf("deleted repo was initialized: calls %d -> %d", callsBefore, runner.calls)
 	}
 }

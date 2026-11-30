@@ -318,12 +318,46 @@ func orderRestoreObjects(objects []RestoreObject, create bool) []RestoreObject {
 		}
 		return 4
 	}
-	sort.Slice(out, func(i, j int) bool {
+	sort.SliceStable(out, func(i, j int) bool {
 		ri, rj := rank(out[i].Kind), rank(out[j].Kind)
 		if ri != rj {
 			return ri < rj
 		}
-		return out[i].Name < out[j].Name
+		return false
 	})
+	if create {
+		var views []RestoreObject
+		for _, o := range out {
+			if o.Kind == "view" {
+				views = append(views, o)
+			}
+		}
+		ordered := make([]RestoreObject, 0, len(views))
+		state := map[string]uint8{}
+		var visit func(RestoreObject)
+		visit = func(o RestoreObject) {
+			if state[o.Name] != 0 {
+				return
+			}
+			state[o.Name] = 1
+			for _, dep := range views {
+				if dep.Name != o.Name && state[dep.Name] == 0 && regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(dep.Name)+`\b`).MatchString(o.Body) {
+					visit(dep)
+				}
+			}
+			state[o.Name] = 2
+			ordered = append(ordered, o)
+		}
+		for _, o := range views {
+			visit(o)
+		}
+		index := 0
+		for i := range out {
+			if out[i].Kind == "view" {
+				out[i] = ordered[index]
+				index++
+			}
+		}
+	}
 	return out
 }

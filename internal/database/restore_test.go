@@ -21,6 +21,25 @@ func TestExpectedRestoreTables(t *testing.T) {
 	}
 }
 
+func TestExpectedRestoreTablesSkipsRoutineBodiesAndComments(t *testing.T) {
+	dump := []byte("CREATE TABLE `real_table` (id int);\n-- CREATE TABLE `comment_table` (id int);\nDELIMITER //\nCREATE PROCEDURE p() BEGIN CREATE TABLE `routine_table` (id int); END//\nDELIMITER ;\n")
+	got, err := ExpectedRestoreTables(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []string{"real_table"}) {
+		t.Fatalf("tables=%v", got)
+	}
+}
+
+func TestRestoreViewsKeepDependencyCreationOrder(t *testing.T) {
+	views := []RestoreObject{{Kind: "view", Name: "a_summary", Body: "SELECT * FROM z_base"}, {Kind: "view", Name: "z_base", Body: "SELECT id FROM items"}}
+	got := orderRestoreObjects(views, true)
+	if got[0].Name != "z_base" || got[1].Name != "a_summary" {
+		t.Fatalf("view order=%v", got)
+	}
+}
+
 type restoreSQLRunner struct {
 	statements  []string
 	markers     map[string]string
@@ -257,10 +276,10 @@ func TestRestoreDDLForViewsRoutinesEventsAndTriggers(t *testing.T) {
 			t.Fatalf("missing delimiter for %s: %s", o.Kind, sql)
 		}
 	}
-	if got := orderRestoreObjects(objects, true); got[0].Kind != "function" || got[1].Kind != "procedure" || got[2].Kind != "view" || got[3].Kind != "trigger" || got[4].Kind != "event" {
+	if got := orderRestoreObjects(objects, true); got[0].Kind != "procedure" || got[1].Kind != "function" || got[2].Kind != "view" || got[3].Kind != "trigger" || got[4].Kind != "event" {
 		t.Fatalf("create order=%v", got)
 	}
-	if got := orderRestoreObjects(objects, false); got[0].Kind != "trigger" || got[1].Kind != "view" || got[2].Kind != "function" || got[4].Kind != "event" {
+	if got := orderRestoreObjects(objects, false); got[0].Kind != "trigger" || got[1].Kind != "view" || got[2].Kind != "procedure" || got[4].Kind != "event" {
 		t.Fatalf("drop order=%v", got)
 	}
 }
