@@ -156,6 +156,7 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	if j, err := s.GetJob(ctx, failedJob.ID); err != nil || j.State != "failed" || j.Code != "precondition_failed" {
 		t.Fatalf("failed init job evidence: %+v %v", j, err)
 	}
+	runner.initCode, runner.verifyCode = 0, 0
 	claimed := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "job.claim", Args: json.RawMessage(`{"job_id":"` + job.ID + `","claim":"` + queued.ClaimToken + `"}`)})
 	if !claimed.OK {
 		t.Fatalf("claim: %+v", claimed)
