@@ -163,6 +163,46 @@ func (p *Provider) Delete(ctx context.Context, zone string, r dns.Record) error 
 	}
 	return p.request(ctx, http.MethodDelete, path+"/"+url.PathEscape(r.ID), nil, nil)
 }
+func (*Provider) Purge(context.Context, string, []string) error { return errDeferred }
+func (p *Provider) PresentTXT(ctx context.Context, fqdn, value string) error {
+	zone := ""
+	for name := range p.zones {
+		if fqdn == name || strings.HasSuffix(strings.TrimSuffix(fqdn, "."), "."+name) {
+			if len(name) > len(zone) {
+				zone = name
+			}
+		}
+	}
+	if zone == "" {
+		return errProvider
+	}
+	_, err := p.Create(ctx, zone, dns.Record{Type: "TXT", Name: strings.TrimSuffix(fqdn, "."), Value: value, TTL: 120})
+	return err
+}
+func (p *Provider) CleanupTXT(ctx context.Context, fqdn, value string) error {
+	zone := ""
+	name := strings.TrimSuffix(fqdn, ".")
+	for candidate := range p.zones {
+		if name == candidate || strings.HasSuffix(name, "."+candidate) {
+			if len(candidate) > len(zone) {
+				zone = candidate
+			}
+		}
+	}
+	if zone == "" {
+		return errProvider
+	}
+	records, err := p.List(ctx, zone)
+	if err != nil {
+		return err
+	}
+	for _, record := range records {
+		if record.Type == "TXT" && record.Name == name && strings.Trim(record.Value, `"`) == value {
+			return p.Delete(ctx, zone, record)
+		}
+	}
+	return nil
+}
 func (p *Provider) Verify(ctx context.Context, domain string) (bool, error) {
 	zone := ""
 	for candidate := range p.zones {
@@ -198,7 +238,5 @@ func (p *Provider) Purge(ctx context.Context, zone string, urls []string) error 
 	}
 	return p.request(ctx, http.MethodPost, "/zones/"+url.PathEscape(zoneID)+"/purge_cache", body, nil)
 }
-func (*Provider) PresentTXT(context.Context, string, string) error { return errDeferred }
-func (*Provider) CleanupTXT(context.Context, string, string) error { return errDeferred }
 
 var _ dns.Provider = (*Provider)(nil)

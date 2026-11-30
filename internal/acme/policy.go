@@ -31,7 +31,7 @@ func (p Policy) buckets(o Order, failed bool) ([]store.ACMEBucket, error) {
 	sort.Strings(names)
 	registered := map[string]bool{}
 	for _, name := range names {
-		domain, e := publicsuffix.EffectiveTLDPlusOne(name)
+		domain, e := publicsuffix.EffectiveTLDPlusOne(strings.TrimPrefix(name, "*."))
 		if e != nil {
 			return nil, store.ErrACMEPolicy
 		}

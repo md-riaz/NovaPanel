@@ -7,7 +7,7 @@ StartLimitBurst=20
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/novapanel-web
+ExecStart=/opt/novapanel/current/panel-web
 Restart=on-failure
 RestartSec=2s
 User=novapanel

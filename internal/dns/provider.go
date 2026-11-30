@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"novapanel/internal/rpcerr"
 )
@@ -32,7 +33,7 @@ func ValidatePurgeURLs(urls []string) error {
 	}
 	for _, raw := range urls {
 		u, err := url.ParseRequestURI(raw)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		if err != nil || strings.Contains(raw, "#") || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 			return rpcerr.Errf("invalid_argument", "Invalid purge URL")
 		}
 		if port := u.Port(); port != "" {

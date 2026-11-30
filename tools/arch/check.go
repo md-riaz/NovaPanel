@@ -19,6 +19,8 @@ import (
 var lifecycleStarters = map[string]bool{
 	"internal/verbs/firewall.go:StartFirewallRecovery": true,
 	"internal/verbs/firewall.go:StartFirewallSweep":    true,
+	// Update recovery reconciles the filesystem journal after interrupted jobs are terminalized.
+	"internal/verbs/update.go:StartUpdateRecovery": true,
 	// DNS starters run background reconciliation, not RPC handlers.
 	"internal/verbs/dns.go:StartDNSReconcile": true,
 	"internal/verbs/dns.go:StartDNSSweep":     true,

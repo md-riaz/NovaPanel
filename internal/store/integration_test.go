@@ -40,6 +40,10 @@ func TestSetCloudflareIntegrationRotatesAndProtectsZones(t *testing.T) {
 	if err != nil || zone.IntegrationID != owner || zone.ProviderZoneID != "new" {
 		t.Fatal("zone mapping lost")
 	}
+	parent, err := s.DNSZoneForDomain(ctx, "www.example.com")
+	if err != nil || parent.Zone != "example.com" {
+		t.Fatalf("parent zone=%+v err=%v", parent, err)
+	}
 	var count int
 	if err = s.db.QueryRowContext(ctx, "SELECT count(*) FROM integrations").Scan(&count); err != nil || count != 1 {
 		t.Fatal("integration duplicated")
