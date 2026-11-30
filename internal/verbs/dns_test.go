@@ -11,6 +11,7 @@ import (
 	"novapanel/internal/dns"
 	"novapanel/internal/id"
 	"novapanel/internal/jobs"
+	"novapanel/internal/rpc"
 	"novapanel/internal/secret"
 	"novapanel/internal/store"
 )
@@ -42,6 +43,54 @@ func TestDNSValidation(t *testing.T) {
 	for _, tt := range tests {
 		if got := validateDNSRecord("example.com", tt.r, false); (got == nil) != tt.ok {
 			t.Errorf("%+v: %v", tt.r, got)
+		}
+	}
+}
+
+func TestDNSRejectsCallerSuppliedBindings(t *testing.T) {
+	recordID, _ := id.New()
+	zoneID, _ := id.New()
+	integrationID, _ := id.New()
+	a := &agent.Agent{}
+	for _, call := range []func() error{
+		func() error {
+			_, err := dnsCreate(context.Background(), a, &dnsCreateArgs{Zone: "example.com", Type: "A", Name: "www.example.com", Value: "192.0.2.1", ZoneID: zoneID, IntegrationID: integrationID})
+			return err
+		},
+		func() error {
+			_, err := dnsUpdate(context.Background(), a, &dnsUpdateArgs{Zone: "example.com", RecordID: recordID, ZoneID: zoneID, IntegrationID: integrationID})
+			return err
+		},
+		func() error {
+			_, err := dnsDelete(context.Background(), a, &dnsIDArgs{Zone: "example.com", RecordID: recordID, ZoneID: zoneID, IntegrationID: integrationID})
+			return err
+		},
+	} {
+		if err := call(); err == nil {
+			t.Fatal("caller-supplied durable binding accepted")
+		}
+	}
+}
+
+func TestLegacyDNSJobsWithoutDurableBindingsFailClosed(t *testing.T) {
+	recordID, _ := id.New()
+	value := "192.0.2.2"
+	for _, tt := range []struct {
+		verb string
+		args any
+	}{
+		{"dns.record.create", dnsCreateArgs{Zone: "example.com", Type: "A", Name: "www.example.com", Value: "192.0.2.1", RecordID: recordID}},
+		{"dns.record.update", dnsUpdateArgs{Zone: "example.com", RecordID: recordID, Value: &value}},
+		{"dns.record.delete", dnsIDArgs{Zone: "example.com", RecordID: recordID}},
+	} {
+		raw, err := json.Marshal(tt.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = (dnsState{&agent.Agent{}}).execute(context.Background(), &jobs.Job{Verb: tt.verb, ObjectKey: "zone:example.com", Args: raw})
+		var coded *rpc.CodedError
+		if !errors.As(err, &coded) || coded.Code != "precondition_failed" {
+			t.Fatalf("%s legacy binding: %v", tt.verb, err)
 		}
 	}
 }
@@ -126,8 +175,12 @@ func TestDNSCRUDAndSweep(t *testing.T) {
 		}
 		return fake
 	}}
+	zone, err := s.DNSZoneByName(ctx, "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
 	recordID, _ := id.New()
-	create := dnsCreateArgs{Zone: "example.com", Type: "A", Name: "www.example.com", Value: "192.0.2.1", RecordID: recordID}
+	create := dnsCreateArgs{Zone: "example.com", Type: "A", Name: "www.example.com", Value: "192.0.2.1", RecordID: recordID, ZoneID: zone.ID, IntegrationID: integrationID}
 	raw, _ := json.Marshal(create)
 	j := &jobs.Job{Verb: "dns.record.create", ObjectKey: "zone:example.com", Args: raw}
 	if err = (dnsState{a}).execute(ctx, j); err != nil {
@@ -142,7 +195,7 @@ func TestDNSCRUDAndSweep(t *testing.T) {
 		t.Fatal("empty result")
 	}
 	value := "192.0.2.2"
-	update := dnsUpdateArgs{Zone: "example.com", RecordID: recordID, Value: &value}
+	update := dnsUpdateArgs{Zone: "example.com", RecordID: recordID, Value: &value, ZoneID: zone.ID, IntegrationID: integrationID}
 	raw, _ = json.Marshal(update)
 	j = &jobs.Job{Verb: "dns.record.update", ObjectKey: "zone:example.com", Args: raw}
 	if err = (dnsState{a}).execute(ctx, j); err != nil {
@@ -167,7 +220,7 @@ func TestDNSCRUDAndSweep(t *testing.T) {
 	if len(records) != 1 || records[0].Value != "192.0.2.3" {
 		t.Fatal("sweep did not apply intent")
 	}
-	raw, _ = json.Marshal(dnsIDArgs{Zone: "example.com", RecordID: recordID})
+	raw, _ = json.Marshal(dnsIDArgs{Zone: "example.com", RecordID: recordID, ZoneID: zone.ID, IntegrationID: integrationID})
 	j = &jobs.Job{Verb: "dns.record.delete", ObjectKey: "zone:example.com", Args: raw}
 	if err = (dnsState{a}).execute(ctx, j); err != nil {
 		t.Fatal(err)
