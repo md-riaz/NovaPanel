@@ -138,6 +138,11 @@ func TestQueuedBackupRechecksRepoReadinessWithoutExternalEffect(t *testing.T) {
 			if !errors.As(err, &coded) || coded.Code != "precondition_failed" || len(runner.args) != 0 {
 				t.Fatalf("err=%v external calls=%v", err, runner.args)
 			}
+			args, _ = json.Marshal(backupVerifyJobArgs{RepoID: repoID, Mode: "check"})
+			err = backupVerifyExec(ctx, a, &jobs.Job{ObjectKey: "repo:" + repoID, Args: args})
+			if !errors.As(err, &coded) || coded.Code != "precondition_failed" || len(runner.args) != 0 {
+				t.Fatalf("verify err=%v external calls=%v", err, runner.args)
+			}
 		})
 	}
 }
