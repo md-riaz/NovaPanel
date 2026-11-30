@@ -31,10 +31,22 @@ Phases 1–4 (jobs, sites, DB). Reads: `00-foundations.md` F6, F7, F10, F11, F12
     records, warns that the password is discarded, and never calls external delete or removes snapshots.
     **Lifecycle matrix:** ownership is proven by exact-password authentication, identity is the repo ULID,
     crashes replay the same sealed job input, rotate is N/A (no verb), delete unregisters by ID only, and
-    create/delete lock the same repo ID. No readiness column or migration is needed because jobs are the
-    durable status source; the matching create job evidence must not be pruned while its repo exists. The
-    current code has no general job-pruning mechanism, so no pruning machinery is introduced. Legacy rows
-    without matching job evidence fail closed. `backup.create/list/restore/verify` then
+    create/delete lock the same repo ID. **Repository concurrency (#177 ruling):** `repo:<repo ULID>` is
+    the one lock namespace for `repo.create`, `repo.delete`, `backup.create`, `backup.verify`, and
+    interrupted-backup reconciliation. New backup jobs persist that repo key through terminal publication.
+    An unshipped-stack job already carrying `backup:<repo ULID>` may run only when its argument ID agrees,
+    and it must acquire the same `repo:` gate; any inconsistent identity fails closed without an external
+    effect. Backup admission requires the #174 derived `ready` state, and execution rechecks readiness under
+    the repo lock, so queued work behind delete or failed init ends `precondition_failed` without touching
+    Restic. Recovery takes the repo lock before reading mutable intent or credentials, rereads the same job
+    and intent under that lock, and holds it through complete/failed disposition. `repo.delete` waits for the
+    same gate and refuses `precondition_failed` while a `running` backup intent still needs reconciliation;
+    after disposition it performs the existing MFA unregister only. No readiness column or migration is
+    needed because jobs are the durable status source; the matching create job evidence must not be pruned
+    while its repo exists. The current code has no general job-pruning mechanism, so no pruning machinery is
+    introduced. Legacy rows without matching job evidence fail closed.
+    Follow-up #178 acquires restore target then repo in that fixed order; follow-up #176 uses this same repo
+    gate for panel self-backup. `backup.create/list/restore/verify` then
    reference a `repo_id`: per-site path backup
    + per-DB **failure-aware stream** backup; all restic secrets go via env/`*_FILE` written to a
    root-`0600` tmp and removed after, never argv. Recurring backups/verify/retention are driven by the

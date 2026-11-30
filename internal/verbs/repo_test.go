@@ -234,6 +234,9 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	if denied.Code != "forbidden" {
 		t.Fatalf("delete without MFA: %+v", denied)
 	}
+	if e = s.RecordBackup(ctx, store.Backup{ID: "backup1", RepoID: result["repo_id"], TargetKind: "db", TargetRef: "db1", State: "complete", SnapshotID: "snap1", Created: now}); e != nil {
+		t.Fatalf("record backup: %v", e)
+	}
 	del := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.delete", Args: json.RawMessage(`{"repo_id":"` + result["repo_id"] + `"}`)})
 	if !del.OK {
 		t.Fatalf("delete: %+v", del)
