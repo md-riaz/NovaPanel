@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"novapanel/internal/dns"
 )
@@ -161,7 +162,27 @@ func (p *Provider) Delete(ctx context.Context, zone string, r dns.Record) error 
 	}
 	return p.request(ctx, http.MethodDelete, path+"/"+url.PathEscape(r.ID), nil, nil)
 }
-func (*Provider) Verify(context.Context, string) (bool, error)     { return false, errDeferred }
+func (p *Provider) Verify(ctx context.Context, domain string) (bool, error) {
+	zone := ""
+	for candidate := range p.zones {
+		if (domain == candidate || strings.HasSuffix(domain, "."+candidate)) && len(candidate) > len(zone) {
+			zone = candidate
+		}
+	}
+	if zone == "" {
+		return false, errProvider
+	}
+	records, err := p.List(ctx, zone)
+	if err != nil {
+		return false, err
+	}
+	for _, record := range records {
+		if record.Name == domain && record.Proxied && (record.Type == "A" || record.Type == "AAAA" || record.Type == "CNAME") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 func (*Provider) Purge(context.Context, string, []string) error    { return errDeferred }
 func (*Provider) PresentTXT(context.Context, string, string) error { return errDeferred }
 func (*Provider) CleanupTXT(context.Context, string, string) error { return errDeferred }
