@@ -163,7 +163,6 @@ func (p *Provider) Delete(ctx context.Context, zone string, r dns.Record) error 
 	}
 	return p.request(ctx, http.MethodDelete, path+"/"+url.PathEscape(r.ID), nil, nil)
 }
-func (*Provider) Purge(context.Context, string, []string) error { return errDeferred }
 func (p *Provider) PresentTXT(ctx context.Context, fqdn, value string) error {
 	zone := ""
 	for name := range p.zones {
