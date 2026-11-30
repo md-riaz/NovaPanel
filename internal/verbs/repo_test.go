@@ -295,16 +295,16 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	queuedRepo := queuedCreate.Data.(jobs.EnqueueResult)
 	reservationID := strings.TrimPrefix(queuedRepo.Job.ObjectKey, "repo:")
 	panelRecovery := store.Job{ID: "panel-recovery", Verb: "panel.backup_config", ObjectKey: "panel", Effectful: true, Args: json.RawMessage(`{"repo_id":"` + reservationID + `"}`), State: "failed", Code: "interrupted"}
-	if err = s.CreateJob(ctx, panelRecovery); err != nil {
-		t.Fatal(err)
+	if e = s.CreateJob(ctx, panelRecovery); e != nil {
+		t.Fatal(e)
 	}
 	queuedDelete := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.delete", Args: json.RawMessage(`{"repo_id":"` + reservationID + `"}`)})
 	if queuedDelete.Code != "precondition_failed" {
 		t.Fatalf("delete ignored panel recovery: %+v", queuedDelete)
 	}
 	panelRecovery.State, panelRecovery.Code = "done", ""
-	if err = s.UpdateJob(ctx, panelRecovery); err != nil {
-		t.Fatal(err)
+	if e = s.UpdateJob(ctx, panelRecovery); e != nil {
+		t.Fatal(e)
 	}
 	queuedDelete = server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.delete", Args: json.RawMessage(`{"repo_id":"` + reservationID + `"}`)})
 	if !queuedDelete.OK {
