@@ -192,19 +192,26 @@ func (s *Store) DeleteManagedDNSRecord(ctx context.Context, p dns.Provider, zone
 		return err
 	}
 	var owned *dns.Record
+	collision := false
 	for i := range records {
 		v := &records[i]
 		if r.ProviderRecordID.Valid {
 			if v.ID != r.ProviderRecordID.String {
 				continue
 			}
-		} else if v.Name != r.Name || v.Type != r.Type {
+		} else if v.Comment != dnsComment(r.ObjID) {
+			if v.Name == r.Name && v.Type == r.Type {
+				collision = true
+			}
 			continue
 		}
 		if v.Comment != dnsComment(r.ObjID) || owned != nil || v.ID == "" {
 			return ErrDNSOwnership
 		}
 		owned = v
+	}
+	if owned == nil && collision {
+		return ErrDNSOwnership
 	}
 	if owned != nil {
 		if err := p.Delete(ctx, zone, *owned); err != nil {

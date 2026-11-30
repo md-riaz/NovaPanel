@@ -191,4 +191,24 @@ func TestDeleteManagedDNSRecordMatchesNameAndTypeWithoutProviderID(t *testing.T)
 	if len(remaining) != 2 {
 		t.Fatalf("foreign records deleted: %d remain", len(remaining))
 	}
+
+	objID, _ = id.New()
+	r.ObjID = objID
+	if err = s.ReserveDNSRecord(ctx, DNSRecord{ObjID: objID, ZoneID: zone.ID, Type: r.Type, Name: r.Name, Value: r.Value, TTL: r.TTL}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.MarkDNSRecordDeleting(ctx, objID); err != nil {
+		t.Fatal(err)
+	}
+	ownedTXT := dns.Record{ID: "owned-txt", Type: "TXT", Name: r.Name, Value: "changed", TTL: 1, Comment: dnsComment(objID)}
+	if _, err = p.Create(ctx, "example.com", ownedTXT); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DeleteManagedDNSRecord(ctx, p, "example.com", r); err != nil {
+		t.Fatalf("owned record with changed type: %v", err)
+	}
+	remaining, _ = p.List(ctx, "example.com")
+	if len(remaining) != 2 {
+		t.Fatalf("owned changed-type record remains: %d records", len(remaining))
+	}
 }
