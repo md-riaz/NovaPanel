@@ -53,6 +53,9 @@ func (f *fakeRunner) Run(_ context.Context, _ string, args []string, o exec.RunO
 		}
 	}
 	if len(args) >= 2 && args[len(args)-2] == "cat" && args[len(args)-1] == "config" {
+		if f.existingPassword == "" {
+			return nil, nil, f.code, f.err
+		}
 		if f.passwordValue == f.existingPassword {
 			return nil, nil, 0, nil
 		}
