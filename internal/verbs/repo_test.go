@@ -128,6 +128,10 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	if runner.password != password || runner.calls != 3 {
 		t.Fatalf("replay password changed or init not replayed: calls=%d", runner.calls)
 	}
+	job.State = "done"
+	if e = s.UpdateJob(ctx, job); e != nil {
+		t.Fatal(e)
+	}
 	runner.initCode, runner.verifyCode = 3, 12
 	failed := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.create", Args: json.RawMessage(`{"name":"failed-init","kind":"local","location":"/srv/restic/failed"}`)})
 	if !failed.OK {
@@ -183,6 +187,10 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 		}
 		if err = server.ExecuteJob(ctx, &repoJob); err != nil {
 			t.Fatalf("%s init: %v", tc.kind, err)
+		}
+		repoJob.State = "done"
+		if err = s.UpdateJob(ctx, repoJob); err != nil {
+			t.Fatal(err)
 		}
 		var repoResult map[string]string
 		if err = json.Unmarshal(repoJob.Result, &repoResult); err != nil {
