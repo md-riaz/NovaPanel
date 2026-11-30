@@ -3,6 +3,7 @@ package cloudflare
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -75,5 +76,14 @@ func TestValidatePurgeURLs(t *testing.T) {
 		if err := dns.ValidatePurgeURLs(urls); err != nil {
 			t.Fatalf("valid URLs %v: %v", urls, err)
 		}
+	}
+}
+
+func TestPurgeCanceledContext(t *testing.T) {
+	p := New("token", map[string]string{"example.com": "zone123"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := p.Purge(ctx, "example.com", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled purge: %v", err)
 	}
 }

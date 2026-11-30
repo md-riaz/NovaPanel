@@ -235,7 +235,11 @@ func (p *Provider) Purge(ctx context.Context, zone string, urls []string) error 
 	if len(urls) > 0 {
 		body = map[string]any{"files": urls}
 	}
-	return p.request(ctx, http.MethodPost, "/zones/"+url.PathEscape(zoneID)+"/purge_cache", body, nil)
+	err := p.request(ctx, http.MethodPost, "/zones/"+url.PathEscape(zoneID)+"/purge_cache", body, nil)
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 var _ dns.Provider = (*Provider)(nil)
