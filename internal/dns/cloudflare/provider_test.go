@@ -2,6 +2,7 @@ package cloudflare
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -46,6 +47,51 @@ func TestProviderCRUD(t *testing.T) {
 	}
 	if err := p.Delete(ctx, "example.com", record); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPresentAndCleanupTXTOnlyOwnValue(t *testing.T) {
+	var deleted []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			t.Fatal("missing bearer token")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodPost:
+			var body cfRecord
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body.Name != "_acme-challenge.example.com" || body.Content != "wildcard-value" {
+				t.Fatalf("unexpected TXT: %+v", body)
+			}
+			io.WriteString(w, `{"success":true,"result":{"id":"new"}}`)
+		case http.MethodGet:
+			io.WriteString(w, `{"success":true,"result":[{"id":"new","type":"TXT","name":"_acme-challenge.example.com","content":"wildcard-value","ttl":120},{"id":"apex","type":"TXT","name":"_acme-challenge.example.com","content":"apex-value","ttl":120}]}`)
+		case http.MethodDelete:
+			deleted = append(deleted, r.URL.Path)
+			io.WriteString(w, `{"success":true,"result":{}}`)
+		default:
+			t.Fatalf("unexpected request %s", r.Method)
+		}
+	}))
+	defer server.Close()
+	p := New("secret", map[string]string{"example.com": "zone123"})
+	base, _ := url.Parse(server.URL)
+	p.client = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		r.URL.Scheme, r.URL.Host = base.Scheme, base.Host
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	ctx := context.Background()
+	if err := p.PresentTXT(ctx, "_acme-challenge.example.com", "wildcard-value"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.CleanupTXT(ctx, "_acme-challenge.example.com", "wildcard-value"); err != nil {
+		t.Fatal(err)
+	}
+	if len(deleted) != 1 || !strings.HasSuffix(deleted[0], "/new") {
+		t.Fatalf("deleted records: %v", deleted)
 	}
 }
 

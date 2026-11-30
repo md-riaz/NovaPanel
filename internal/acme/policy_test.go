@@ -70,7 +70,7 @@ func TestPolicyAuthFailureAndWildcard(t *testing.T) {
 		t.Fatal("hour reset", e)
 	}
 	o.Domains = []string{"*.example.com"}
-	if e = p.BeforeOrder(ctx, o); e == nil {
-		t.Fatal("wildcard accepted")
+	if e = p.BeforeOrder(ctx, o); e != nil {
+		t.Fatal("wildcard budget reservation", e)
 	}
 }

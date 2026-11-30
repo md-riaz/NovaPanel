@@ -25,7 +25,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-acme/lego/v4/challenge/dns01"
 	"novapanel/internal/acme"
+	"novapanel/internal/dns"
 	"novapanel/internal/secret"
 )
 
@@ -40,6 +42,7 @@ type fakeCA struct {
 	replacements                                []string
 	orders, registrations, challenges, requests int
 	fail                                        bool
+	dnsProvider                                 *dns.Fake
 }
 
 func newFakeCA(t *testing.T, root string) *fakeCA {
@@ -175,9 +178,26 @@ func newFakeCA(t *testing.T, root string) *fakeCA {
 			var i int
 			if strings.HasPrefix(r.URL.Path, "/auth/") {
 				fmt.Sscanf(r.URL.Path, "/auth/%d", &i)
-				write(map[string]any{"status": "pending", "identifier": map[string]string{"type": "dns", "value": f.domains[i]}, "challenges": []any{map[string]any{"type": "http-01", "url": fmt.Sprintf("%s/challenge/%d", base, i), "token": fmt.Sprintf("token%020d", i), "status": "pending"}}})
+				challengeType := "http-01"
+				if f.dnsProvider != nil {
+					challengeType = "dns-01"
+				}
+				write(map[string]any{"status": "pending", "identifier": map[string]string{"type": "dns", "value": f.domains[i]}, "challenges": []any{map[string]any{"type": challengeType, "url": fmt.Sprintf("%s/challenge/%d", base, i), "token": fmt.Sprintf("token%020d", i), "status": "pending"}}})
 			} else if strings.HasPrefix(r.URL.Path, "/challenge/") {
 				fmt.Sscanf(r.URL.Path, "/challenge/%d", &i)
+				if f.dnsProvider != nil {
+					name := "_acme-challenge." + strings.TrimPrefix(f.domains[i], "*.") + "."
+					txt, _ := f.dnsProvider.SnapshotTXT()
+					present := len(txt[name]) > 0
+					if !present {
+						t.Errorf("DNS01 TXT was not published: %s", name)
+						w.WriteHeader(400)
+						return
+					}
+					f.challenges++
+					write(map[string]any{"type": "dns-01", "url": base + r.URL.Path, "status": "valid", "token": fmt.Sprintf("token%020d", i)})
+					return
+				}
 				token := fmt.Sprintf("token%020d", i)
 				b, e := os.ReadFile(filepath.Join(root, ".well-known/acme-challenge", token))
 				if e != nil || !strings.HasPrefix(string(b), token+".") || len(b) != len(token)+44 {
@@ -195,6 +215,37 @@ func newFakeCA(t *testing.T, root string) *fakeCA {
 	}))
 	t.Cleanup(f.server.Close)
 	return f
+}
+
+func TestDNS01WildcardAndApexUseFakeProvider(t *testing.T) {
+	root := t.TempDir()
+	os.Chmod(root, 0755)
+	f := newFakeCA(t, root)
+	provider := &dns.Fake{}
+	f.dnsProvider = provider
+	s, _ := secret.New(bytes.Repeat([]byte{7}, 32))
+	cfg := acme.Config{Environment: acme.Staging, Directory: f.server.URL + "/directory", Email: "ops@example.test", Sealer: s, BeforeOrder: func(acme.Order) error { return nil }, SaveAccount: func(acme.AccountRecord) error { return nil }, TermsOfServiceAgreed: true, HTTPClient: f.server.Client(), Timeout: 5 * time.Second, DNSProvider: provider, DNSChallengeOptions: []dns01.ChallengeOption{dns01.PropagationWait(0, true)}}
+	record, err := acme.NewAccount(s, cfg.Environment, cfg.Directory, cfg.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := acme.New(cfg, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	domains := []string{"example.test", "*.example.test"}
+	cert, err := client.Issue(context.Background(), domains, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(cert.FQDNs, domains) {
+		t.Fatalf("SANs %v", cert.FQDNs)
+	}
+	txt, events := provider.SnapshotTXT()
+	remaining := len(txt)
+	if remaining != 0 || len(events) != 4 || !strings.HasPrefix(events[0], "present:") || !strings.HasPrefix(events[1], "present:") || !strings.HasPrefix(events[2], "cleanup:") || !strings.HasPrefix(events[3], "cleanup:") {
+		t.Fatalf("TXT lifecycle: remaining=%d events=%v", remaining, events)
+	}
 }
 func setupClient(t *testing.T, f *fakeCA, before func(acme.Order) error, save func(acme.AccountRecord) error) (*acme.Client, acme.Config, acme.AccountRecord) {
 	t.Helper()
