@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"novapanel/internal/rpcerr"
 	"novapanel/internal/validate"
+	"strings"
 	"time"
 )
 
@@ -26,7 +27,21 @@ type Certificate struct {
 func (c Certificate) GoString() string { return c.String() }
 func (c Certificate) String() string   { return "TLS certificate (key redacted)" }
 func (c *Certificate) Covers(domain string) bool {
-	return c != nil && c.leaf != nil && validDomain(domain) && c.leaf.VerifyHostname(domain) == nil
+	if c == nil || c.leaf == nil {
+		return false
+	}
+	if strings.HasPrefix(domain, "*.") {
+		if !validDomain(strings.TrimPrefix(domain, "*.")) {
+			return false
+		}
+		for _, name := range c.leaf.DNSNames {
+			if name == domain {
+				return true
+			}
+		}
+		return false
+	}
+	return validDomain(domain) && c.leaf.VerifyHostname(domain) == nil
 }
 func invalid() error {
 	return rpcerr.Errf("invalid_argument", "Invalid TLS certificate or private key")

@@ -84,7 +84,7 @@ func testTLSQueueRestart(t *testing.T, mode string) {
 		}
 	}
 	a.Jobs.SetRunner(func(ctx context.Context, j *jobs.Job) error {
-		e := (acmeExecutor{a}).execute(ctx, j, "ssl.issue", ca.server.Client())
+		e := (acmeExecutor{a: a}).execute(ctx, j, "ssl.issue", ca.server.Client())
 		return e
 	})
 	// Run the first queue until it has durably reported interruption.

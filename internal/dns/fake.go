@@ -14,7 +14,21 @@ type Fake struct {
 	Verified map[string]bool
 	TXT      map[string]map[string]bool
 	Purges   map[string][][]string
+	Events   []string
 	nextID   uint64
+}
+
+func (f *Fake) SnapshotTXT() (map[string]map[string]bool, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	txt := make(map[string]map[string]bool, len(f.TXT))
+	for name, values := range f.TXT {
+		txt[name] = make(map[string]bool, len(values))
+		for value, exists := range values {
+			txt[name][value] = exists
+		}
+	}
+	return txt, append([]string(nil), f.Events...)
 }
 
 func (f *Fake) List(_ context.Context, zone string) ([]Record, error) {
@@ -79,6 +93,7 @@ func (f *Fake) Purge(_ context.Context, zone string, urls []string) error {
 func (f *Fake) PresentTXT(_ context.Context, fqdn, value string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.Events = append(f.Events, "present:"+fqdn+":"+value)
 	if f.TXT == nil {
 		f.TXT = make(map[string]map[string]bool)
 	}
@@ -91,6 +106,7 @@ func (f *Fake) PresentTXT(_ context.Context, fqdn, value string) error {
 func (f *Fake) CleanupTXT(_ context.Context, fqdn, value string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.Events = append(f.Events, "cleanup:"+fqdn+":"+value)
 	delete(f.TXT[fqdn], value)
 	if len(f.TXT[fqdn]) == 0 {
 		delete(f.TXT, fqdn)

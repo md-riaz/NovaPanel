@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"novapanel/internal/agent"
+	"novapanel/internal/config"
 	"novapanel/internal/dns"
 	"novapanel/internal/id"
 	"novapanel/internal/jobs"
@@ -29,6 +30,61 @@ func TestDNSValidation(t *testing.T) {
 		if got := validateDNSRecord("example.com", tt.r, false); (got == nil) != tt.ok {
 			t.Errorf("%+v: %v", tt.r, got)
 		}
+	}
+}
+
+func TestDNSVerifyResolver(t *testing.T) {
+	a := &agent.Agent{ResolveDNS: func(context.Context, string) ([]string, error) { return []string{"192.0.2.4", "2001:db8::1"}, nil }}
+	if _, err := dnsVerify(context.Background(), a, &dnsVerifyArgs{Domain: "Bad.Example"}); err == nil {
+		t.Fatal("accepted invalid domain")
+	}
+	if _, err := dnsVerify(context.Background(), a, &dnsVerifyArgs{Domain: "example.com"}); err == nil {
+		t.Fatal("accepted missing public_ip")
+	}
+	a.Cfg.PublicIP = "192.0.2.4"
+	got, err := dnsVerify(context.Background(), a, &dnsVerifyArgs{Domain: "example.com"})
+	if err != nil || got.(dnsVerifyReply) != (dnsVerifyReply{true, "resolver"}) {
+		t.Fatalf("verify: %#v %v", got, err)
+	}
+}
+
+func TestDNSVerifyUsesConfiguredProviderWithoutLocalRecord(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	sealer, err := secret.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := sealer.Seal([]byte("test-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	integrationID, _ := id.New()
+	if err := s.CreateIntegration(ctx, integrationID, "{}", store.ACMESealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext}, map[string]string{"example.com": "zone"}); err != nil {
+		t.Fatal(err)
+	}
+	fake := &dns.Fake{Verified: map[string]bool{"www.example.com": true}}
+	providerCalled := false
+	a := &agent.Agent{Store: s, Secret: sealer, Cfg: config.Defaults()}
+	a.Cfg.PublicIP = "192.0.2.1"
+	a.ResolveDNS = func(context.Context, string) ([]string, error) {
+		t.Fatal("resolver fallback should not run")
+		return nil, nil
+	}
+	a.DNSProvider = func(token string, zones map[string]string) dns.Provider {
+		providerCalled = true
+		if token != "test-token" || zones["example.com"] != "zone" {
+			t.Fatal("incorrect provider binding")
+		}
+		return fake
+	}
+	got, err := dnsVerify(ctx, a, &dnsVerifyArgs{Domain: "www.example.com"})
+	if err != nil || got.(dnsVerifyReply) != (dnsVerifyReply{true, "provider"}) || !providerCalled {
+		t.Fatalf("verify: %#v %v, provider called=%v", got, err, providerCalled)
 	}
 }
 func TestDNSCRUDAndSweep(t *testing.T) {

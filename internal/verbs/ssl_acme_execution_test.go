@@ -87,7 +87,7 @@ func TestACMEIssueRenewPublication(t *testing.T) {
 		}
 		if verb == "ssl.renew" {
 			a.Nginx.Probe = func(context.Context, nginx.Desired) error { panic("simulated process interruption") }
-			if e = (acmeExecutor{a}).execute(ctx, &j, verb, f.server.Client()); e == nil {
+			if e = (acmeExecutor{a: a}).execute(ctx, &j, verb, f.server.Client()); e == nil {
 				t.Fatal("crash not reported")
 			}
 			pending, e := st.TLSIntent(ctx)
@@ -96,11 +96,11 @@ func TestACMEIssueRenewPublication(t *testing.T) {
 			}
 			a.Nginx.Probe = func(context.Context, nginx.Desired) error { return nil }
 		}
-		if e = (acmeExecutor{a}).execute(ctx, &j, verb, f.server.Client()); e != nil {
+		if e = (acmeExecutor{a: a}).execute(ctx, &j, verb, f.server.Client()); e != nil {
 			t.Fatal(e)
 		}
 		beforeReplay := r.reloads
-		if e = (acmeExecutor{a}).execute(ctx, &j, verb, f.server.Client()); e != nil || r.reloads != beforeReplay {
+		if e = (acmeExecutor{a: a}).execute(ctx, &j, verb, f.server.Client()); e != nil || r.reloads != beforeReplay {
 			t.Fatalf("committed replay reloaded: %v", e)
 		}
 		j.State = "done"
@@ -129,7 +129,7 @@ func TestACMEIssueRenewPublication(t *testing.T) {
 	if _, ok := noop.Data.(jobs.EnqueueResult); !ok {
 		t.Fatal("valid issue omitted job envelope")
 	}
-	if err = (acmeExecutor{a}).execute(ctx, j, "ssl.issue", f.server.Client()); err == nil {
+	if err = (acmeExecutor{a: a}).execute(ctx, j, "ssl.issue", f.server.Client()); err == nil {
 		t.Fatal("terminal job accepted")
 	}
 	if err = os.RemoveAll(filepath.Join(a.Cfg.ACMEWebroot, "demo")); err != nil {
@@ -159,7 +159,7 @@ func TestACMEExecutionRequiresDurableParentBeforeCA(t *testing.T) {
 	a := agent.New()
 	a.Store = st
 	j := &jobs.Job{ID: "missing", Verb: "ssl.issue", ObjectKey: "site:missing", Args: []byte(`{"site_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","staging":true}`)}
-	err = (acmeExecutor{a}).execute(context.Background(), j, "ssl.issue", nil)
+	err = (acmeExecutor{a: a}).execute(context.Background(), j, "ssl.issue", nil)
 	if err == nil {
 		t.Fatal("missing durable job accepted")
 	}

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"github.com/go-acme/lego/v4/challenge/dns01"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -31,6 +32,7 @@ import (
 )
 
 type acmeWorkerFixture struct {
+	root   string
 	a      *agent.Agent
 	server *rpc.Server
 	ca     *fakeCA
@@ -92,7 +94,7 @@ func newACMEWorkerFixture(t *testing.T) *acmeWorkerFixture {
 		v := registry[name]
 		verb := name
 		v.Exec = func(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
-			return (acmeExecutor{a}).execute(ctx, j, verb, ca.server.Client())
+			return (acmeExecutor{a: a, dnsChallengeOptions: []dns01.ChallengeOption{dns01.PropagationWait(0, true)}}).execute(ctx, j, verb, ca.server.Client())
 		}
 		registry[name] = v
 	}
@@ -110,7 +112,7 @@ func newACMEWorkerFixture(t *testing.T) *acmeWorkerFixture {
 		})
 	}
 	t.Cleanup(stop)
-	return &acmeWorkerFixture{a, server, ca, sid, stop}
+	return &acmeWorkerFixture{root: root, a: a, server: server, ca: ca, sid: sid, stop: stop}
 }
 func (f *acmeWorkerFixture) run(t *testing.T, verb string) jobs.Job {
 	t.Helper()
