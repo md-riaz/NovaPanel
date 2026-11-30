@@ -143,7 +143,7 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	}
 	failedJob.State = "failed"
 	failedJob.Code = "precondition_failed"
-	if e = s.UpdateJob(ctx, &failedJob); e != nil {
+	if e = s.UpdateJob(ctx, failedJob); e != nil {
 		t.Fatal(e)
 	}
 	failedRepoID := strings.TrimPrefix(failedJob.ObjectKey, "repo:")
