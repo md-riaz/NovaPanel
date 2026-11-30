@@ -161,7 +161,7 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 		t.Fatalf("claim: %+v", claimed)
 	}
 	claimBytes, _ := json.Marshal(claimed.Data)
-	if !strings.Contains(string(claimBytes), runner.password) {
+	if !strings.Contains(string(claimBytes), password) {
 		t.Fatalf("claim omitted password: %s", claimBytes)
 	}
 	for _, tc := range []struct {
