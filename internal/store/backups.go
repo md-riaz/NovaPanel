@@ -29,7 +29,7 @@ func (s *Store) FailBackup(ctx context.Context, id string) error {
 }
 
 func (s *Store) Backups(ctx context.Context, repoID, targetRef string) ([]Backup, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,repo_id,coalesce(snapshot_id,''),target_kind,target_ref,state,coalesce(bytes,0),created FROM backups WHERE (?='' OR repo_id=?) AND (?='' OR target_ref=?) ORDER BY created DESC,id`, repoID, repoID, targetRef, targetRef)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,repo_id,coalesce(snapshot_id,''),target_kind,target_ref,state,coalesce(bytes,0),created FROM backups WHERE state='complete' AND (?='' OR repo_id=?) AND (?='' OR target_ref=?) ORDER BY created DESC,id`, repoID, repoID, targetRef, targetRef)
 	if err != nil {
 		return nil, err
 	}

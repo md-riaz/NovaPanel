@@ -69,7 +69,7 @@ func (s tlsStartup) validate(ctx context.Context, j *jobs.Job) error {
 	if err != nil {
 		return err
 	}
-	names, primary := sslNames(ds)
+	names, primary := sslJobNames(ds, j)
 	if intent.Config.Name != site.Name || intent.Token.Primary != primary || !equalNames(names, intent.Domains) {
 		return rpc.Errf("precondition_failed", "TLS recovery binding changed")
 	}

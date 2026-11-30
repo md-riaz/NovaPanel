@@ -18,8 +18,8 @@ func domainExpansion(ctx context.Context, tx *sql.Tx, d Domain, parentID string,
 	if parent.Verb != "domain.add" || parent.ObjectKey != "site:"+d.SiteID || parent.CreatedBy == "" {
 		return nil, ErrSitePrecondition
 	}
-	var eligible, staging bool
-	err = tx.QueryRowContext(ctx, `SELECT s.status='active' AND s.cert_source='letsencrypt' AND s.force_https=1 AND ?='none', p.cert_staging FROM sites s JOIN domains p ON p.site_id=s.id AND p.is_primary=1 WHERE s.id=?`, d.CertState, d.SiteID).Scan(&eligible, &staging)
+	var eligible, staging, wildcard bool
+	err = tx.QueryRowContext(ctx, `SELECT s.status='active' AND s.cert_source='letsencrypt' AND s.force_https=1 AND ?='none', p.cert_staging, COALESCE((SELECT value_json FROM settings WHERE key='tls:wildcard:'||s.id),'false')='true' FROM sites s JOIN domains p ON p.site_id=s.id AND p.is_primary=1 WHERE s.id=?`, d.CertState, d.SiteID).Scan(&eligible, &staging, &wildcard)
 	if err != nil {
 		return nil, err
 	}
@@ -49,9 +49,10 @@ func domainExpansion(ctx context.Context, tx *sql.Tx, d Domain, parentID string,
 		return nil, err
 	}
 	args, err := json.Marshal(struct {
-		SiteID  string `json:"site_id"`
-		Staging bool   `json:"staging"`
-	}{d.SiteID, staging})
+		SiteID   string `json:"site_id"`
+		Staging  bool   `json:"staging"`
+		Wildcard bool   `json:"wildcard,omitempty"`
+	}{d.SiteID, staging, wildcard})
 	if err != nil {
 		return nil, err
 	}
