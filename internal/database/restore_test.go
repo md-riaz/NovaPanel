@@ -22,7 +22,7 @@ func TestExpectedRestoreTables(t *testing.T) {
 }
 
 func TestExpectedRestoreTablesSkipsRoutineBodiesAndComments(t *testing.T) {
-	dump := []byte("CREATE TABLE `real_table` (id int);\n-- CREATE TABLE `comment_table` (id int);\nDELIMITER //\nCREATE PROCEDURE p() BEGIN CREATE TABLE `routine_table` (id int); END//\nDELIMITER ;\n")
+	dump := []byte("CREATE TABLE `real_table` (id int);\n-- CREATE TABLE `comment_table` (id int);\nDELIMITER //\nCREATE DEFINER=`root`@`localhost` PROCEDURE p() BEGIN CREATE TABLE `routine_table` (id int); END//\nDELIMITER ;\n")
 	got, err := ExpectedRestoreTables(dump)
 	if err != nil {
 		t.Fatal(err)

@@ -12,6 +12,7 @@ import (
 )
 
 var dumpCreateTable = regexp.MustCompile("(?is)CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?:`[^`]+`\\.)?`([^`]+)`")
+var dumpCreateRoutine = regexp.MustCompile(`(?is)^CREATE\s+(?:DEFINER\s*=\s*\S+\s+)?(?:PROCEDURE|FUNCTION|TRIGGER|EVENT)\b`)
 var validRestoreTable = regexp.MustCompile(`^[A-Za-z0-9_$]{1,64}$`)
 
 // ExpectedRestoreTables extracts the table identities that a mysqldump is
@@ -96,8 +97,7 @@ func topLevelRestoreStatements(sql string) []string {
 			continue
 		}
 		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(stmt.String())), "CREATE ") && !routine {
-			u := strings.ToUpper(strings.TrimSpace(stmt.String()))
-			routine = strings.HasPrefix(u, "CREATE PROCEDURE") || strings.HasPrefix(u, "CREATE FUNCTION") || strings.HasPrefix(u, "CREATE TRIGGER") || strings.HasPrefix(u, "CREATE EVENT")
+			routine = dumpCreateRoutine.MatchString(strings.TrimSpace(stmt.String()))
 		}
 		if routine && (c == 'B' || c == 'b') && strings.HasPrefix(strings.ToUpper(sql[i:]), "BEGIN") {
 			bodyDepth++
