@@ -141,6 +141,11 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	if e = server.ExecuteJob(ctx, &failedJob); e == nil {
 		t.Fatal("failed init unexpectedly succeeded")
 	}
+	failedJob.State = "failed"
+	failedJob.Code = "precondition_failed"
+	if e = s.UpdateJob(ctx, &failedJob); e != nil {
+		t.Fatal(e)
+	}
 	failedRepoID := strings.TrimPrefix(failedJob.ObjectKey, "repo:")
 	if r, err := s.RepoByID(ctx, failedRepoID); err != nil || r.Status != "failed" {
 		t.Fatalf("failed reservation lost or usable: %+v %v", r, err)
