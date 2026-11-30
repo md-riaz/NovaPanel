@@ -9,6 +9,8 @@ import (
 )
 
 var ErrZoneManaged = errors.New("zone managed by another integration")
+var ErrIntegrationHasDNSRecords = errors.New("integration has managed DNS records")
+var ErrIntegrationZoneSetChanged = errors.New("integration zone set changed")
 
 // SetCloudflareIntegration rotates an existing zone owner's credential atomically.
 func (s *Store) SetCloudflareIntegration(ctx context.Context, newID string, sealed ACMESealed, zones map[string]string) (string, error) {
@@ -140,6 +142,13 @@ func (s *Store) CreateIntegration(ctx context.Context, integrationID, config str
 
 func (s *Store) DeleteIntegration(ctx context.Context, integrationID string) error {
 	return s.Tx(ctx, func(tx *sql.Tx) error {
+		var records int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM dns_records r JOIN dns_zones z ON z.id=r.zone_id WHERE z.integration_id=?`, integrationID).Scan(&records); err != nil {
+			return err
+		}
+		if records != 0 {
+			return ErrIntegrationHasDNSRecords
+		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM integrations WHERE id=?`, integrationID)
 		if err = affected(res, err); err != nil {
 			return err
@@ -166,7 +175,7 @@ func (s *Store) IntegrationZones(ctx context.Context, integrationID string) ([]s
 	return zones, rows.Err()
 }
 
-func (s *Store) RotateIntegrationToken(ctx context.Context, integrationID string, sealed ACMESealed) error {
+func (s *Store) RotateIntegrationToken(ctx context.Context, integrationID string, zoneNames []string, sealed ACMESealed) error {
 	if !validACMESealed(sealed) {
 		return errors.New("invalid integration credential")
 	}
@@ -175,6 +184,34 @@ func (s *Store) RotateIntegrationToken(ctx context.Context, integrationID string
 		var exists int
 		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM integrations WHERE id=? AND kind='cloudflare'`, integrationID).Scan(&exists); err != nil {
 			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT zone FROM dns_zones WHERE integration_id=? ORDER BY zone`, integrationID)
+		if err != nil {
+			return err
+		}
+		var current []string
+		for rows.Next() {
+			var zone string
+			if err := rows.Scan(&zone); err != nil {
+				rows.Close()
+				return err
+			}
+			current = append(current, zone)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if len(current) != len(zoneNames) {
+			return ErrIntegrationZoneSetChanged
+		}
+		for i := range current {
+			if current[i] != zoneNames[i] {
+				return ErrIntegrationZoneSetChanged
+			}
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE secrets SET nonce=?,ciphertext=?,created=? WHERE id=? AND name=?`, sealed.Nonce, sealed.Ciphertext, s.clock.Now(), name, name)
 		return affected(res, err)
