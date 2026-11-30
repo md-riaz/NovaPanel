@@ -9,9 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"novapanel/internal/dns"
-	"strings"
 )
 
 var errProvider = errors.New("cloudflare DNS request failed")
@@ -162,7 +162,6 @@ func (p *Provider) Delete(ctx context.Context, zone string, r dns.Record) error 
 	}
 	return p.request(ctx, http.MethodDelete, path+"/"+url.PathEscape(r.ID), nil, nil)
 }
-func (*Provider) Verify(context.Context, string) (bool, error)  { return false, errDeferred }
 func (*Provider) Purge(context.Context, string, []string) error { return errDeferred }
 func (p *Provider) PresentTXT(ctx context.Context, fqdn, value string) error {
 	zone := ""
@@ -202,6 +201,27 @@ func (p *Provider) CleanupTXT(ctx context.Context, fqdn, value string) error {
 		}
 	}
 	return nil
+}
+func (p *Provider) Verify(ctx context.Context, domain string) (bool, error) {
+	zone := ""
+	for candidate := range p.zones {
+		if (domain == candidate || strings.HasSuffix(domain, "."+candidate)) && len(candidate) > len(zone) {
+			zone = candidate
+		}
+	}
+	if zone == "" {
+		return false, errProvider
+	}
+	records, err := p.List(ctx, zone)
+	if err != nil {
+		return false, err
+	}
+	for _, record := range records {
+		if record.Name == domain && record.Proxied && (record.Type == "A" || record.Type == "AAAA" || record.Type == "CNAME") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 var _ dns.Provider = (*Provider)(nil)
