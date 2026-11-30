@@ -33,6 +33,25 @@ func (q *Queue) LockSite(ctx context.Context, siteID string) (func(), error) {
 	return q.locks.lockContext(ctx, "site:"+siteID)
 }
 
+// LockRepo serializes repository creation and deletion by durable repo ID.
+func (q *Queue) LockRepo(ctx context.Context, repoID string) (func(), error) {
+	if !id.Valid(repoID) {
+		return nil, errors.New("jobs: invalid repo ID")
+	}
+	key := "repo:" + repoID
+	if held, ok := ctx.Value(heldLocksKey{}).(map[string]bool); ok && held[key] {
+		return func() {}, nil
+	}
+	if _, worker := ctx.Value(heldLocksKey{}).(map[string]bool); worker {
+		release, ok := q.locks.tryLock(key)
+		if !ok {
+			return nil, ErrRetry
+		}
+		return release, nil
+	}
+	return q.locks.lockContext(ctx, key)
+}
+
 // LockSiteOSUser serializes site OS-user operations with the worker and
 // reconcile. Call before inspecting mutable site/account state and hold until
 // the operation finishes. The order is always site ID, then OS username.

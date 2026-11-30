@@ -50,7 +50,7 @@ var repoNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_. -]{0,63}$`)
 func init() {
 	rpc.Register(rpc.Verb{Name: "repo.create", MinRole: rpc.Admin, Scope: "backups:write", Slow: true, MFA: true, SealedInput: true, NewArgs: func() any { return &repoCreateArgs{} }, NewJobArgs: func() any { return &repoJobArgs{} }, JobObjectKey: func(v any) string { return "repo:" + v.(*repoJobArgs).RepoID }, Run: repoCreate, Exec: repoCreateExec})
 	rpc.Register(rpc.Verb{Name: "repo.list", MinRole: rpc.ReadOnly, ReadOnly: true, Scope: "backups:read", NewArgs: func() any { return &emptyArgs{} }, Run: repoList})
-	rpc.Register(rpc.Verb{Name: "repo.delete", MinRole: rpc.Admin, Scope: "backups:write", MFA: true, NewArgs: func() any { return &repoDeleteArgs{} }, Run: repoDelete})
+	rpc.Register(rpc.Verb{Name: "repo.delete", MinRole: rpc.Admin, Scope: "backups:write", MFA: true, NewArgs: func() any { return &repoDeleteArgs{} }, ObjectKey: func(v any) string { return "repo:" + v.(*repoDeleteArgs).RepoID }, Run: repoDelete})
 }
 func (v *repoCreateArgs) Validate() error {
 	if !repoNamePattern.MatchString(v.Name) || strings.TrimSpace(v.Name) != v.Name {
@@ -138,6 +138,20 @@ func repoCreate(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	return res, e
 }
 func repoCreateExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
+	if !strings.HasPrefix(j.ObjectKey, "repo:") || !id.Valid(strings.TrimPrefix(j.ObjectKey, "repo:")) {
+		return rpc.Errf("bad_request", "Invalid repo job key")
+	}
+	repoID := strings.TrimPrefix(j.ObjectKey, "repo:")
+	unlock, e := a.Jobs.LockRepo(ctx, repoID)
+	if e != nil {
+		return e
+	}
+	defer unlock()
+	if _, e = a.Store.RepoByID(ctx, repoID); errors.Is(e, sql.ErrNoRows) {
+		return rpc.Errf("precondition_failed", "Repo reservation was deleted")
+	} else if e != nil {
+		return jobs.ErrRetry
+	}
 	raw, e := a.Jobs.OpenInput(j)
 	if e != nil {
 		return jobs.ErrRetry
@@ -184,6 +198,11 @@ func repoDelete(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	if !id.Valid(v.RepoID) {
 		return nil, rpc.Errf("invalid_argument", "Invalid repo id")
 	}
+	unlock, e := a.Jobs.LockRepo(ctx, v.RepoID)
+	if e != nil {
+		return nil, e
+	}
+	defer unlock()
 	if e := a.Store.DeleteRepo(ctx, v.RepoID); errors.Is(e, sql.ErrNoRows) {
 		return nil, rpc.Errf("not_found", "Repo not found")
 	} else if e != nil {
