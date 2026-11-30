@@ -191,6 +191,12 @@ func serve(ctx context.Context, a *agent.Agent) (err error) {
 	}()
 	serving := make(chan error, 1)
 	go func() { serving <- s.ServeContext(ctx, l) }()
+	// update.apply is terminalized by PrepareStartup; reconcile its filesystem journal only once
+	// the RPC listener is live so the post-restart health ping can succeed.
+	stopUpdateRecovery := verbs.StartUpdateRecovery(ctx, a, func(uerr error, wait time.Duration) {
+		fmt.Fprintf(os.Stderr, "startup update recovery failed, retrying in %s: %v\n", wait, uerr)
+	})
+	defer stopUpdateRecovery()
 	served := false
 	consumed := 0
 	if err := a.SweepUploads(ctx, time.Now()); err != nil {

@@ -6,13 +6,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-acme/lego/v4/certcrypto"
 	"github.com/go-acme/lego/v4/certificate"
+	"github.com/go-acme/lego/v4/challenge/dns01"
 	"github.com/go-acme/lego/v4/lego"
 	"github.com/go-acme/lego/v4/registration"
+	"novapanel/internal/dns"
 	"novapanel/internal/secret"
 	paneltls "novapanel/internal/tls"
 )
@@ -36,6 +39,24 @@ type Config struct {
 	TermsOfServiceAgreed bool
 	HTTPClient           *http.Client  // Optional trusted transport/roots, never a web-tier input.
 	Timeout              time.Duration // HTTP/request and lego polling bound; callbacks/sleeps may delay return.
+	DNSProvider          dns.Provider
+	DNSChallengeOptions  []dns01.ChallengeOption
+}
+
+type dnsSolver struct {
+	provider dns.Provider
+	ctx      context.Context
+}
+
+func (d dnsSolver) Present(domain, token, keyAuth string) error {
+	info := dns01.GetChallengeInfo(domain, keyAuth)
+	return d.provider.PresentTXT(d.ctx, info.EffectiveFQDN, info.Value)
+}
+func (d dnsSolver) CleanUp(domain, token, keyAuth string) error {
+	info := dns01.GetChallengeInfo(domain, keyAuth)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return d.provider.CleanupTXT(ctx, info.EffectiveFQDN, info.Value)
 }
 
 // Client is execution-local. Do not log it, copy it, or share it across accounts.
@@ -92,6 +113,11 @@ func (c *Client) obtain(ctx context.Context, domains []string, root string, prev
 	if err := checkDomains(domains); err != nil {
 		return nil, err
 	}
+	for _, domain := range domains {
+		if strings.HasPrefix(domain, "*.") && c.cfg.DNSProvider == nil {
+			return nil, errors.New("DNS-01 provider required for wildcard")
+		}
+	}
 	domains = append([]string(nil), domains...)
 	replacement := ""
 	operation := "issue"
@@ -113,11 +139,14 @@ func (c *Client) obtain(ctx context.Context, domains []string, root string, prev
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	provider, err := NewWebroot(root, domains)
-	if err != nil {
-		return nil, err
+	var provider *Webroot
+	if c.cfg.DNSProvider == nil {
+		provider, err = NewWebroot(root, domains)
+		if err != nil {
+			return nil, err
+		}
+		defer provider.Close()
 	}
-	defer provider.Close()
 	if c.account.data.Registration == nil && !c.cfg.TermsOfServiceAgreed {
 		return nil, errors.New("ACME terms agreement required")
 	}
@@ -148,7 +177,12 @@ func (c *Client) obtain(ctx context.Context, domains []string, root string, prev
 	if err != nil {
 		return nil, operationError(ctx)
 	}
-	if err = client.Challenge.SetHTTP01Provider(provider); err != nil {
+	if c.cfg.DNSProvider != nil {
+		err = client.Challenge.SetDNS01Provider(dnsSolver{provider: c.cfg.DNSProvider, ctx: ctx}, c.cfg.DNSChallengeOptions...)
+	} else {
+		err = client.Challenge.SetHTTP01Provider(provider)
+	}
+	if err != nil {
 		return nil, ErrCA
 	}
 	if c.account.data.Registration == nil {
@@ -181,8 +215,10 @@ func (c *Client) obtain(ctx context.Context, domains []string, root string, prev
 	if err != nil {
 		return nil, ErrCA
 	}
-	if err = provider.Close(); err != nil {
-		return nil, err
+	if provider != nil {
+		if err = provider.Close(); err != nil {
+			return nil, err
+		}
 	}
 	return result, nil
 }

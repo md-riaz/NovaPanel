@@ -11,7 +11,7 @@ if not units:
 with tempfile.TemporaryDirectory(prefix="novapanel-systemd-", dir=os.environ.get("TMPDIR")) as tmp:
     stage = Path(tmp)
     staged = []
-    commands = {"/usr/sbin/novapanel-agent": "panel-agent", "/usr/bin/novapanel-web": "panel-web"}
+    commands = {"/opt/novapanel/current/panel-agent": "panel-agent", "/opt/novapanel/current/panel-web": "panel-web"}
     for unit in units:
         text = unit.read_text()
         for installed, command in commands.items():

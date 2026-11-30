@@ -161,6 +161,11 @@ func TestDomainExpansionPolicyAndProvenance(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
+			if tc.name == "staging" {
+				if _, e = s.db.ExecContext(ctx, `INSERT INTO settings(key,value_json) VALUES('tls:wildcard:s','true')`); e != nil {
+					t.Fatal(e)
+				}
+			}
 			defer s.Close()
 			_, e = s.CreateSite(ctx, Site{ID: "s", Name: "demo", Type: "static", Docroot: "/srv/sites/demo/public"}, Domain{ID: "p", FQDN: "example.test"})
 			if e != nil {
@@ -186,9 +191,10 @@ func TestDomainExpansionPolicyAndProvenance(t *testing.T) {
 			}
 			if c != nil {
 				var a struct {
-					Staging bool `json:"staging"`
+					Staging  bool `json:"staging"`
+					Wildcard bool `json:"wildcard"`
 				}
-				if json.Unmarshal(c.Args, &a) != nil || a.Staging != tc.staging {
+				if json.Unmarshal(c.Args, &a) != nil || a.Staging != tc.staging || (tc.name == "staging" && !a.Wildcard) {
 					t.Fatal(string(c.Args))
 				}
 			}
