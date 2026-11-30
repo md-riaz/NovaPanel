@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"time"
 
 	"novapanel/internal/agent"
 	"novapanel/internal/id"
@@ -190,6 +191,9 @@ func backupCreateExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
 	c := restic.New(a.Exec)
 	var sid string
 	var bytes int64
+	if e = a.Store.RecordBackup(ctx, store.Backup{ID: v.BackupID, RepoID: v.RepoID, TargetKind: v.TargetKind, TargetRef: v.TargetRef, State: "running", Created: a.Now()}); e != nil {
+		return e
+	}
 	switch v.TargetKind {
 	case "site":
 		s, x := a.Store.SiteByID(ctx, v.TargetRef)
@@ -202,18 +206,95 @@ func backupCreateExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
 		if x != nil {
 			return rpc.Errf("not_found", "Database not found")
 		}
-		sid, bytes, e = c.BackupDBStream(ctx, restic.Repo{Kind: r.Kind, Location: r.Location}, pw, creds, d.Name, "novapanel")
+		sid, bytes, e = c.BackupDBStream(ctx, restic.Repo{Kind: r.Kind, Location: r.Location}, pw, creds, d.Name, "novapanel", "backup-id:"+v.BackupID)
 	case "panel":
 		return rpc.Errf("unsupported", "Panel backup target is unavailable")
 	}
 	if e != nil {
+		_ = a.Store.FailBackup(ctx, v.BackupID)
 		return resticError(e, "Restic backup failed")
 	}
-	if e = a.Store.RecordBackup(ctx, store.Backup{ID: v.BackupID, RepoID: v.RepoID, SnapshotID: sid, TargetKind: v.TargetKind, TargetRef: v.TargetRef, Bytes: bytes, State: "complete", Created: a.Now()}); e != nil {
+	if e = a.Store.CompleteBackup(ctx, v.BackupID, sid, bytes); e != nil {
 		return e
 	}
 	j.Result, _ = json.Marshal(map[string]string{"snapshot_id": sid})
 	return nil
+}
+
+// ReconcileBackups finalizes interrupted backup intents from Restic's durable snapshot tags.
+func ReconcileBackups(ctx context.Context, a *agent.Agent) error {
+	before := ""
+	for {
+		rows, err := a.Store.ListJobs(ctx, store.JobFilter{State: "failed", Before: before, Limit: 200})
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		for _, j := range rows {
+			before = j.ID
+			if j.Verb != "backup.create" || j.Code != "interrupted" {
+				continue
+			}
+			var v backupJobArgs
+			if json.Unmarshal(j.Args, &v) != nil || !id.Valid(v.BackupID) || !id.Valid(v.RepoID) || j.ObjectKey != "backup:"+v.RepoID {
+				continue
+			}
+			b, err := a.Store.Backup(ctx, v.BackupID)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && b.State != "running" {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			r, pw, creds, err := (backupAccess{a: a, ctx: ctx}).openRepo(v.RepoID)
+			if err != nil {
+				return err
+			}
+			snaps, snapErr := restic.New(a.Exec).Snapshots(ctx, restic.Repo{Kind: r.Kind, Location: r.Location}, pw, creds, "backup-id:"+v.BackupID)
+			clear([]byte(pw))
+			if snapErr != nil {
+				return snapErr
+			}
+			if len(snaps) == 0 {
+				if err = a.Store.FailBackup(ctx, v.BackupID); err != nil {
+					return err
+				}
+				continue
+			}
+			snap := snaps[0]
+			if err = a.Store.CompleteBackup(ctx, v.BackupID, snap.ID, snap.Summary.Bytes); err != nil {
+				return err
+			}
+		}
+		if len(rows) < 200 {
+			return nil
+		}
+	}
+}
+
+// StartBackupRecovery retries reconciliation while the agent is running.
+func StartBackupRecovery(ctx context.Context, a *agent.Agent, failed func(error, time.Duration)) (stop func()) {
+	workCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		timer := time.NewTimer(0)
+		defer timer.Stop()
+		for {
+			select {
+			case <-workCtx.Done():
+				return
+			case <-timer.C:
+			}
+			if err := ReconcileBackups(workCtx, a); err != nil && failed != nil {
+				failed(err, time.Minute)
+			}
+			timer.Reset(time.Minute)
+		}
+	}()
+	return func() { cancel(); <-done }
 }
 func backupVerifyExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
 	var v backupVerifyJobArgs

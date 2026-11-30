@@ -58,7 +58,7 @@ func TestBackupDBStreamCommandFailureLockRetryAndSecrets(t *testing.T) {
 			r := &scriptedRunner{codes: tc.codes}
 			c := New(r)
 			c.TempDir = t.TempDir()
-			sid, _, err := c.BackupDBStream(context.Background(), Repo{Kind: "local", Location: "/repo"}, "pw-secret", Credentials{}, "db_name", "panel")
+			sid, _, err := c.BackupDBStream(context.Background(), Repo{Kind: "local", Location: "/repo"}, "pw-secret", Credentials{}, "db_name", "panel", "backup-id:test-backup")
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err=%v", err)
 			}
@@ -66,7 +66,7 @@ func TestBackupDBStreamCommandFailureLockRetryAndSecrets(t *testing.T) {
 				t.Fatalf("calls=%d want=%d", len(r.args), tc.wantCalls)
 			}
 			joined := fmt.Sprint(r.args)
-			for _, want := range []string{"--stdin-from-command", "mysqldump", "--single-transaction", "--routines", "--triggers", "--events", "db_name"} {
+			for _, want := range []string{"--tag backup-id:test-backup", "--stdin-from-command", "mysqldump", "--single-transaction", "--routines", "--triggers", "--events", "db_name"} {
 				if !strings.Contains(joined, want) {
 					t.Errorf("missing %q in %s", want, joined)
 				}

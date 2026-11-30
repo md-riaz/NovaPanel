@@ -164,6 +164,10 @@ func serve(ctx context.Context, a *agent.Agent) (err error) {
 	if startupErr != nil && !errors.Is(startupErr, jobs.ErrRecoveryBlocked) {
 		return startupErr
 	}
+	stopBackupRecovery := verbs.StartBackupRecovery(ctx, a, func(err error, _ time.Duration) {
+		fmt.Fprintf(os.Stderr, "backup recovery failed: %v\n", err)
+	})
+	defer stopBackupRecovery()
 	l, err := listenSocket(a.Cfg.SocketPath, a.Cfg.WebGID)
 	if err != nil {
 		return err

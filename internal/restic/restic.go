@@ -268,11 +268,17 @@ func backupSummary(out []byte) (string, int64, error) {
 	return id, bytes, nil
 }
 
-func (c *Client) BackupDBStream(ctx context.Context, repo Repo, password string, creds Credentials, dbName string, host string) (string, int64, error) {
+func (c *Client) BackupDBStream(ctx context.Context, repo Repo, password string, creds Credentials, dbName string, host string, tags ...string) (string, int64, error) {
 	if !databaseNameRE.MatchString(dbName) || host == "" {
 		return "", 0, errors.New("invalid database backup target")
 	}
 	args := []string{"backup", "--json", "--host", host, "--stdin-filename", dbName + ".sql", "--stdin-from-command", "--", "mysqldump", "--single-transaction", "--routines", "--triggers", "--events", dbName}
+	for _, tag := range tags {
+		if tag == "" || strings.ContainsAny(tag, "\x00\r\n") {
+			return "", 0, errors.New("invalid backup tag")
+		}
+		args = append(args[:2], append([]string{"--tag", tag}, args[2:]...)...)
+	}
 	return c.backupDBRetry(ctx, repo, password, creds, args)
 }
 
@@ -292,8 +298,15 @@ func (c *Client) backupDBRetry(ctx context.Context, repo Repo, password string, 
 	}
 	return backupSummary(out)
 }
-func (c *Client) Snapshots(ctx context.Context, repo Repo, password string, creds Credentials) ([]Snapshot, error) {
-	out, e := c.runRetry(ctx, repo, password, creds, []string{"snapshots", "--json"}, nil)
+func (c *Client) Snapshots(ctx context.Context, repo Repo, password string, creds Credentials, tags ...string) ([]Snapshot, error) {
+	args := []string{"snapshots", "--json"}
+	for _, tag := range tags {
+		if tag == "" || strings.ContainsAny(tag, "\x00\r\n") {
+			return nil, errors.New("invalid snapshot tag")
+		}
+		args = append(args, "--tag", tag)
+	}
+	out, e := c.runRetry(ctx, repo, password, creds, args, nil)
 	if e != nil {
 		return nil, e
 	}

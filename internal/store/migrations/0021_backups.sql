@@ -1,6 +1,6 @@
 CREATE TABLE backups (
   id          TEXT PRIMARY KEY,
-  repo_id     TEXT NOT NULL REFERENCES repos(id),
+  repo_id     TEXT NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
   target_kind TEXT NOT NULL CHECK (target_kind IN ('site','db','panel')),
   target_ref  TEXT NOT NULL,
   snapshot_id TEXT,

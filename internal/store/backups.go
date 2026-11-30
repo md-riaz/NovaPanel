@@ -11,10 +11,20 @@ type Backup struct {
 }
 
 func (s *Store) RecordBackup(ctx context.Context, b Backup) error {
-	if b.ID == "" || b.RepoID == "" || b.SnapshotID == "" || b.State == "" {
+	if b.ID == "" || b.RepoID == "" || b.State == "" {
 		return errors.New("invalid backup record")
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO backups(id,repo_id,target_kind,target_ref,snapshot_id,bytes,state,created) VALUES(?,?,?,?,?,?,?,?)`, b.ID, b.RepoID, b.TargetKind, b.TargetRef, b.SnapshotID, b.Bytes, b.State, b.Created)
+	return err
+}
+
+func (s *Store) CompleteBackup(ctx context.Context, id, snapshotID string, bytes int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE backups SET snapshot_id=?,bytes=?,state='complete' WHERE id=? AND state IN ('pending','running')`, snapshotID, bytes, id)
+	return err
+}
+
+func (s *Store) FailBackup(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE backups SET state='failed' WHERE id=? AND state IN ('pending','running')`, id)
 	return err
 }
 
