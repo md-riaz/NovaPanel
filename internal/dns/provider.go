@@ -3,6 +3,8 @@ package dns
 import (
 	"context"
 	"net/url"
+	"strconv"
+
 	"novapanel/internal/rpcerr"
 )
 
@@ -32,6 +34,12 @@ func ValidatePurgeURLs(urls []string) error {
 		u, err := url.ParseRequestURI(raw)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 			return rpcerr.Errf("invalid_argument", "Invalid purge URL")
+		}
+		if port := u.Port(); port != "" {
+			n, err := strconv.Atoi(port)
+			if err != nil || n < 1 || n > 65535 {
+				return rpcerr.Errf("invalid_argument", "Invalid purge URL")
+			}
 		}
 	}
 	return nil

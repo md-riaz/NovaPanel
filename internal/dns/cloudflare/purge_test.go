@@ -46,7 +46,7 @@ func TestPurge(t *testing.T) {
 	} else if coded, ok := err.(*rpcerr.CodedError); !ok || coded.Code != "not_found" {
 		t.Fatalf("unknown zone: %v", err)
 	}
-	for _, urls := range [][]string{{"not a URL"}, {"ftp://example.com/a"}, {"javascript:alert(1)"}, {"/foo"}, {"https:///foo"}, {""}, {" "}, {"https://user:pass@example.com/"}, make([]string, 31)} {
+	for _, urls := range [][]string{{"not a URL"}, {"ftp://example.com/a"}, {"javascript:alert(1)"}, {"/foo"}, {"https:///foo"}, {""}, {" "}, {"https://user:pass@example.com/"}, {"https://example.com:99999/a"}, {"https://example.com:0/a"}, {"https://example.com:abc/a"}, make([]string, 31)} {
 		err := p.Purge(context.Background(), "example.com", urls)
 		if coded, ok := err.(*rpcerr.CodedError); !ok || coded.Code != "invalid_argument" {
 			t.Fatalf("invalid URL accepted: %v", err)
