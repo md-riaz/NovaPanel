@@ -111,7 +111,7 @@ func (c *Client) Init(ctx context.Context, repo Repo, password string, creds Cre
 		if err != nil {
 			return err
 		}
-		env = append(env, "RESTIC_SFTP_COMMAND=ssh -i "+keyPath+" -o IdentitiesOnly=yes -o BatchMode=yes")
+		args = append(args, "-o", "sftp.args=-i "+keyPath+" -o IdentitiesOnly=yes -o BatchMode=yes")
 	}
 	_, stderr, code, runErr := c.Runner.Run(ctx, c.Program, args, exec.RunOpts{Env: env})
 	if code != 0 && strings.Contains(strings.ToLower(string(stderr)), "already initialized") {
