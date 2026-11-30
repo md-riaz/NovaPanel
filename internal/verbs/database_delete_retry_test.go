@@ -113,13 +113,13 @@ func TestDeleteWorkerRetriesAfterDeletingMarker(t *testing.T) {
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				j, e := s.GetJob(ctx, job.ID)
-				if e != nil {
+				if e != nil && !errors.Is(e, store.ErrPublicationPending) {
 					t.Fatal(e)
 				}
-				if j.State == "done" {
+				if e == nil && j.State == "done" {
 					break
 				}
-				if j.State == "failed" || time.Now().After(deadline) {
+				if (e == nil && j.State == "failed") || time.Now().After(deadline) {
 					t.Fatalf("job: %+v", j)
 				}
 				time.Sleep(10 * time.Millisecond)

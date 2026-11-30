@@ -300,6 +300,30 @@ func (s *Store) PublishClaim(ctx context.Context, id string, nonce, ciphertext [
 		return affected(r, e)
 	})
 }
+
+// PublishClaimOnce safely replays a write-ahead producer: existing published
+// or consumed claims are preserved, while an empty reservation is filled.
+func (s *Store) PublishClaimOnce(ctx context.Context, id string, nonce, ciphertext []byte) error {
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		if len(nonce) == 0 || len(ciphertext) == 0 {
+			return errors.New("empty sealed claim")
+		}
+		if _, e := tx.ExecContext(ctx, "UPDATE job_claims SET claimed=claimed WHERE job_id=?", id); e != nil {
+			return e
+		}
+		var n int
+		e := tx.QueryRowContext(ctx, "SELECT length(ciphertext) FROM job_claims WHERE job_id=?", id).Scan(&n)
+		if e != nil {
+			return e
+		}
+		if n > 0 {
+			return nil
+		}
+		now := s.clock.Now()
+		r, e := tx.ExecContext(ctx, "UPDATE job_claims SET nonce=?,ciphertext=?,expires=? WHERE job_id=? AND claimed=0 AND length(ciphertext)=0", nonce, ciphertext, now+ClaimTTLMillis, id)
+		return affected(r, e)
+	})
+}
 func (s *Store) ConsumeClaim(ctx context.Context, id, hash, owner string) (v JobClaim, e error) {
 	missing := false
 	e = s.Tx(ctx, func(tx *sql.Tx) error {
@@ -317,7 +341,7 @@ func (s *Store) ConsumeClaim(ctx context.Context, id, hash, owner string) (v Job
 		if _, e := tx.ExecContext(ctx, `DELETE FROM job_claims WHERE job_id=? AND claim_hash=? AND claimed=0 AND length(ciphertext)>0 AND expires<=? AND EXISTS(SELECT 1 FROM jobs WHERE id=job_id AND created_by=? AND created_by<>'')`, id, hash, now, owner); e != nil {
 			return e
 		}
-		err := tx.QueryRowContext(ctx, `DELETE FROM job_claims WHERE job_id=? AND claim_hash=? AND expires>? AND claimed=0 AND length(ciphertext)>0 AND EXISTS(SELECT 1 FROM jobs WHERE id=job_id AND created_by=? AND created_by<>'') RETURNING job_id,claim_hash,nonce,ciphertext,expires`, id, hash, now, owner).Scan(&v.JobID, &v.ClaimHash, &v.Nonce, &v.Ciphertext, &v.Expires)
+		err := tx.QueryRowContext(ctx, `UPDATE job_claims SET claimed=1 WHERE job_id=? AND claim_hash=? AND expires>? AND claimed=0 AND length(ciphertext)>0 AND EXISTS(SELECT 1 FROM jobs WHERE id=job_id AND created_by=? AND created_by<>'') RETURNING job_id,claim_hash,nonce,ciphertext,expires`, id, hash, now, owner).Scan(&v.JobID, &v.ClaimHash, &v.Nonce, &v.Ciphertext, &v.Expires)
 		if errors.Is(err, sql.ErrNoRows) {
 			missing = true
 			return nil
@@ -342,7 +366,7 @@ func (s *Store) DeleteExpiredClaims(ctx context.Context) error {
 		if _, e := tx.ExecContext(ctx, "UPDATE idempotency SET result_json=NULL WHERE job_id IN (SELECT job_id FROM job_claims WHERE length(ciphertext)>0 AND expires<=?)", now); e != nil {
 			return e
 		}
-		_, e := tx.ExecContext(ctx, "DELETE FROM job_claims WHERE length(ciphertext)>0 AND expires<=?", now)
+		_, e := tx.ExecContext(ctx, "DELETE FROM job_claims WHERE claimed=0 AND length(ciphertext)>0 AND expires<=?", now)
 		return e
 	})
 }

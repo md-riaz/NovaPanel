@@ -361,6 +361,31 @@ func (q *Queue) PublishClaim(ctx context.Context, jid string, fields map[string]
 	}
 	return q.store.PublishClaim(ctx, jid, s.Nonce, s.Ciphertext)
 }
+
+func (q *Queue) PublishClaimOnce(ctx context.Context, jid string, fields map[string]any) error {
+	if e := q.healthy(); e != nil {
+		return e
+	}
+	if q.sealer == nil {
+		return errors.New("jobs: sealer not configured")
+	}
+	raw, e := json.Marshal(fields)
+	if e != nil {
+		return e
+	}
+	defer clear(raw)
+	sealed, e := q.sealer.Seal(raw)
+	if e != nil {
+		return e
+	}
+	p, ok := q.store.(interface {
+		PublishClaimOnce(context.Context, string, []byte, []byte) error
+	})
+	if !ok {
+		return errors.New("jobs: replayable claim store unavailable")
+	}
+	return p.PublishClaimOnce(ctx, jid, sealed.Nonce, sealed.Ciphertext)
+}
 func (q *Queue) Claim(ctx context.Context, jid, token string) (map[string]any, error) {
 	if e := q.healthy(); e != nil {
 		return nil, e

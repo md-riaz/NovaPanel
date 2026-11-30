@@ -12,13 +12,29 @@ Phases 1–4 (jobs, sites, DB). Reads: `00-foundations.md` F6, F7, F10, F11, F12
 1. **Repo management + restic backups.** `repo.create/list/delete` register a restic repo (local/SFTP/
    S3; **B2 via its S3-compatible endpoint**) — the repo password + object-store/SFTP creds are
    **sealed** (`secrets` name `repo:<id>:*`), the password shown once via the F19 claim; `restic init`
-   runs on create. **Seal-before-init + delete semantics (F20/F12, head ruling):** the repo password is
-   **sealed write-ahead (F20.1) *before* `restic init`**, so a crash after init never leaves an encrypted
-   external repo whose only key was lost; replay re-inits/uses the same sealed password (`restic init` is
-   idempotent / already-init is a no-op). **`repo.delete` removes the NovaPanel `repos` row + sealed
-   creds only — it does NOT destroy the external repository data or its snapshots** (deleting remote
-   backups is catastrophic and needs a separate explicit purge verb with typed confirmation), and it
-   surfaces that the sealed password is being discarded. `backup.create/list/restore/verify` then
+    runs on create. **Repo lifecycle (F6/F7/F12/F19, #174 head ruling):** the stable resource identity is
+    the repo ULID, used as `repo:<id>` and shared by the create job, sealed credentials, and future consumers.
+    Admission reserves the `repos` row, all credentials sealed under `repo:<id>:*`, and the sealed create
+    input atomically before `restic init`. The only proof that a location is managed is this reservation plus
+    successful `restic init` or reopening that location with the exact generated password. Location/name
+    matches alone never adopt an existing repository. On replay, the same job and ULID re-open the same
+    sealed input, password, and backend credentials. Automatic retry of an interrupted attempt reuses those
+    exact bytes; once the create job is terminally failed it stays failed and retained, with no public retry
+    endpoint.
+    The F19 claim is published once from that durable password before the create job can become `done`.
+    `repo.list` derives `pending`/`ready`/`failed` from the matching create job; absent/legacy job evidence
+    is `failed` (unproven). Only `ready` repos may be used by backup verbs. A terminal failure retains the
+    repo row, sealed credentials, and failed job as operator-visible evidence. It never rotates the password
+    or frees the name/panel slot automatically, because an exit code does not prove the external repo stayed
+    untouched. A retry uses the same password. There is no repo rotate/update verb. `repo.delete` is an
+    explicit MFA unregister by repo ULID under `LockRepo`; it removes the NovaPanel row and sealed credential
+    records, warns that the password is discarded, and never calls external delete or removes snapshots.
+    **Lifecycle matrix:** ownership is proven by exact-password authentication, identity is the repo ULID,
+    crashes replay the same sealed job input, rotate is N/A (no verb), delete unregisters by ID only, and
+    create/delete lock the same repo ID. No readiness column or migration is needed because jobs are the
+    durable status source; the matching create job evidence must not be pruned while its repo exists. The
+    current code has no general job-pruning mechanism, so no pruning machinery is introduced. Legacy rows
+    without matching job evidence fail closed. `backup.create/list/restore/verify` then
    reference a `repo_id`: per-site path backup
    + per-DB **failure-aware stream** backup; all restic secrets go via env/`*_FILE` written to a
    root-`0600` tmp and removed after, never argv. Recurring backups/verify/retention are driven by the
@@ -224,6 +240,11 @@ plan; v1 ships single-manifest verify + anti-rollback.)
 
 ## Verification (the gate)
 ```
+0.  Repo lifecycle: a create replay uses the same repo ULID, sealed password and backend credentials;
+      an existing location succeeds only when `cat config` authenticates with that exact password. A
+      terminal coded init error retains the row, sealed credentials and failed job, reports `failed` in
+      `repo.list`, and cannot be used by a backup consumer. Queued/running repos report `pending`; only a
+      durably `done` create reports `ready`; a legacy reservation without matching job proof fails closed.
 1.  Backup: per-site path backup succeeds; a DB backup via --stdin-from-command FAILS the snapshot
       when mysqldump is made to exit non-zero (no truncated-but-"ok" snapshot). Exit code 3 → failure.
 2.  Verify: `check` passes; a rolling `--read-data-subset=n/7` schedule covers the repo in a week; a
