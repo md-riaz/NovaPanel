@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -136,6 +137,61 @@ func TestUnpackIntegrityAndSuccess(t *testing.T) {
 	dir := t.TempDir()
 	if err := Unpack(strings.NewReader(string(data)), dir, artifact); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type countingReader struct {
+	remaining int64
+	read      int64
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	if r.remaining == 0 {
+		return 0, io.EOF
+	}
+	n := int64(len(p))
+	if n > r.remaining {
+		n = r.remaining
+	}
+	for i := int64(0); i < n; i++ {
+		p[i] = 'x'
+	}
+	r.remaining -= n
+	r.read += n
+	return int(n), nil
+}
+
+func TestUnpackDownloadedCapsStreamingRead(t *testing.T) {
+	r := &countingReader{remaining: 1 << 20}
+	err := unpackDownloaded(r, t.TempDir(), Artifact{Size: 7})
+	if err == nil || r.read != 8 {
+		t.Fatalf("oversized stream: err=%v bytes read=%d", err, r.read)
+	}
+}
+
+func TestBootstrapAndCurrentVersionFallback(t *testing.T) {
+	base := t.TempDir()
+	sources := map[string]string{}
+	for _, name := range []string{"panel-agent", "panel-web", "novapanelctl"} {
+		sources[name] = filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(sources[name], []byte(name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := CurrentVersion(base, "1.2.3"); err != nil || got != "1.2.3" {
+		t.Fatalf("legacy current fallback: %q %v", got, err)
+	}
+	if err := Bootstrap(base, "1.2.3", sources); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := CurrentVersion(base, "1.2.3"); err != nil || got != "1.2.3" {
+		t.Fatalf("bootstrapped current: %q %v", got, err)
+	}
+	if err := os.Remove(filepath.Join(base, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Bootstrap(base, "1.2.3", sources); err != nil {
+		t.Fatalf("replay bootstrap: %v", err)
 	}
 }
 

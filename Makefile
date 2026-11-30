@@ -2,8 +2,9 @@ GO ?= go
 GOFMT ?= gofmt
 STATICCHECK ?= staticcheck
 GOVULNCHECK ?= govulncheck
+VERSION ?= dev
 
-.PHONY: build test lint ci arch integration format-check systemd-verify package-maintenance packaging-test release-stage
+.PHONY: build test lint ci arch integration format-check systemd-verify package-maintenance packaging-test release-stage release-install
 build:
 	$(GO) build ./...
 test:
@@ -19,12 +20,15 @@ arch:
 release-stage:
 	@test -n "$(OUT)" || { printf 'OUT staging directory is required\n'; exit 1; }
 	mkdir -p "$(OUT)"
-	$(GO) build -o "$(OUT)/panel-agent" ./cmd/panel-agent
-	$(GO) build -o "$(OUT)/panel-web" ./cmd/panel-web
-	$(GO) build -o "$(OUT)/novapanelctl" ./cmd/novapanelctl
+	$(GO) build -ldflags "-X novapanel/internal/version.Version=$(VERSION)" -o "$(OUT)/panel-agent" ./cmd/panel-agent
+	$(GO) build -ldflags "-X novapanel/internal/version.Version=$(VERSION)" -o "$(OUT)/panel-web" ./cmd/panel-web
+	$(GO) build -ldflags "-X novapanel/internal/version.Version=$(VERSION)" -o "$(OUT)/novapanelctl" ./cmd/novapanelctl
 	$(MAKE) package-maintenance OUT="$(OUT)/maintenance.tar"
 package-maintenance:
 	python3 tools/package_maintenance.py "$(OUT)"
+release-install:
+	@test -n "$(OUT)" -a -n "$(VERSION)" || { printf 'OUT staging directory and VERSION are required\n'; exit 1; }
+	sh packaging/install-release.sh "$(OUT)" "$(VERSION)"
 packaging-test:
 	$(GO) test ./tests/integration -run 'TestPackagingContracts|TestMaintenancePackage|TestReleaseStageIncludesMaintenance' -count=1
 integration:

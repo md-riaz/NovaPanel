@@ -16,15 +16,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"novapanel/internal/agent"
+	"novapanel/internal/audit"
 	"novapanel/internal/exec"
 	"novapanel/internal/jobs"
 	"novapanel/internal/rpc"
+	"novapanel/internal/store"
 	"novapanel/internal/update"
 )
 
@@ -112,6 +115,25 @@ func TestUpdateApplyExecResultShape(t *testing.T) {
 	}
 	if result.From != "1.0.0" || result.To != "1.1.0" {
 		t.Fatalf("unexpected result: %s", j.Result)
+	}
+}
+
+type captureUpdateRunner struct{ args []string }
+
+func (r *captureUpdateRunner) Run(_ context.Context, _ string, args []string, _ exec.RunOpts) ([]byte, []byte, int, error) {
+	r.args = append([]string(nil), args...)
+	return nil, nil, 0, nil
+}
+
+func TestUpdateRestartTargetsBothUnitsWithoutBlocking(t *testing.T) {
+	runner := &captureUpdateRunner{}
+	restart, _ := updateHooks(&agent.Agent{Exec: runner})
+	if err := restart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"restart", "--no-block", "novapanel-agent.service", "novapanel-web.service"}
+	if !reflect.DeepEqual(runner.args, want) {
+		t.Fatalf("restart args=%v want=%v", runner.args, want)
 	}
 }
 
@@ -213,6 +235,31 @@ func TestUpdateCheckManifests(t *testing.T) {
 	encoded, _ := json.Marshal(data)
 	if !strings.Contains(string(encoded), `"current"`) || !strings.Contains(string(encoded), `"latest":"1.2.4"`) {
 		t.Fatalf("unexpected reply: %s", encoded)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	log, err := audit.Open(st, filepath.Join(t.TempDir(), "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	a.Store, a.Audit = st, log
+	server := rpc.NewServer(a)
+	server.ConfigureJobs()
+	caller := rpc.RootCaller(0)
+	scheduled := server.Dispatch(rpc.WithCaller(context.Background(), caller), rpc.Request{Verb: "schedule.set", Args: json.RawMessage(`{"verb":"update.check","args":{},"cron":"daily"}`)})
+	if !scheduled.OK {
+		t.Fatalf("schedule.set update.check: %+v", scheduled)
+	}
+	scheduledJob := &jobs.Job{Verb: "update.check", Args: []byte(`{}`), ObjectKey: "system", Role: "admin", CreatedBy: "admin-session"}
+	if err := server.ExecuteJob(context.Background(), scheduledJob); err != nil {
+		t.Fatalf("scheduled update.check: %v", err)
+	}
+	if !bytes.Contains(scheduledJob.Result, []byte(`"latest":"1.2.4"`)) {
+		t.Fatalf("scheduled result: %s", scheduledJob.Result)
 	}
 	signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte("tampered")))
 	_, err = updateCheck(context.Background(), a, &updateArgs{})
