@@ -12,10 +12,10 @@ import (
 	"strings"
 
 	"novapanel/internal/dns"
+	"novapanel/internal/rpcerr"
 )
 
 var errProvider = errors.New("cloudflare DNS request failed")
-var errDeferred = errors.New("not implemented in this slice")
 
 // Provider uses zone IDs resolved by the integration probe.
 type Provider struct {
@@ -162,7 +162,6 @@ func (p *Provider) Delete(ctx context.Context, zone string, r dns.Record) error 
 	}
 	return p.request(ctx, http.MethodDelete, path+"/"+url.PathEscape(r.ID), nil, nil)
 }
-func (*Provider) Purge(context.Context, string, []string) error { return errDeferred }
 func (p *Provider) PresentTXT(ctx context.Context, fqdn, value string) error {
 	zone := ""
 	for name := range p.zones {
@@ -222,6 +221,24 @@ func (p *Provider) Verify(ctx context.Context, domain string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+func (p *Provider) Purge(ctx context.Context, zone string, urls []string) error {
+	if err := dns.ValidatePurgeURLs(zone, urls); err != nil {
+		return err
+	}
+	zoneID := p.zones[zone]
+	if zoneID == "" {
+		return rpcerr.Errf("not_found", "DNS zone not found")
+	}
+	var body any = map[string]any{"purge_everything": true}
+	if len(urls) > 0 {
+		body = map[string]any{"files": urls}
+	}
+	err := p.request(ctx, http.MethodPost, "/zones/"+url.PathEscape(zoneID)+"/purge_cache", body, nil)
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 var _ dns.Provider = (*Provider)(nil)

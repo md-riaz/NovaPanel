@@ -140,7 +140,7 @@ func (c *Client) Init(ctx context.Context, repo Repo, password string, creds Cre
 	return nil
 }
 
-// Backup adds a directory to an existing repository and returns the Restic snapshot ID.
+// Backup adds a directory to an existing repository and returns the snapshot ID.
 func (c *Client) Backup(ctx context.Context, repo Repo, password string, creds Credentials, source string) (string, error) {
 	return c.BackupTagged(ctx, repo, password, creds, source, "")
 }
@@ -226,8 +226,7 @@ func (c *Client) environment(password string, creds Credentials) ([]string, func
 		return nil, func() {}, err
 	}
 	path := f.Name()
-	err = f.Chmod(0600)
-	if err == nil {
+	if err = f.Chmod(0600); err == nil {
 		_, err = f.WriteString(password)
 	}
 	if err == nil {
@@ -257,8 +256,7 @@ func (c *Client) environment(password string, creds Credentials) ([]string, func
 			return nil, func() {}, e
 		}
 		keyPath := k.Name()
-		e = k.Chmod(0600)
-		if e == nil {
+		if e = k.Chmod(0600); e == nil {
 			_, e = k.WriteString(creds.SSHKey)
 		}
 		if e == nil {

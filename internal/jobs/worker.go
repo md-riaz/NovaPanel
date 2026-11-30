@@ -208,6 +208,7 @@ func (q *Queue) executeEligible(ctx context.Context, j Job) (bool, error) {
 		Name     string `json:"name"`
 		Username string `json:"username"`
 		DBID     string `json:"db_id"`
+		RepoID   string `json:"repo_id"`
 	}
 	if json.Unmarshal(j.Args, &args) == nil {
 		switch j.Verb {
@@ -242,6 +243,10 @@ func (q *Queue) executeEligible(ctx context.Context, j Job) (bool, error) {
 			}
 		case "database.rotate_password", "dbuser.create", "dbuser.delete":
 			if args.Username != "" && !acquire("dbuser:"+args.Username) {
+				return false, nil
+			}
+		case "panel.backup_config":
+			if id.Valid(args.RepoID) && !acquire("repo:"+args.RepoID) {
 				return false, nil
 			}
 		}

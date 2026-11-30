@@ -150,7 +150,8 @@ func repoCreateExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
 		return e
 	}
 	defer unlock()
-	if _, e = a.Store.RepoByID(ctx, repoID); errors.Is(e, sql.ErrNoRows) {
+	reserved, e := a.Store.RepoByID(ctx, repoID)
+	if errors.Is(e, sql.ErrNoRows) {
 		return rpc.Errf("precondition_failed", "Repo reservation was deleted")
 	} else if e != nil {
 		return jobs.ErrRetry
@@ -166,6 +167,9 @@ func repoCreateExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
 	}
 	if e = v.Validate(); e != nil {
 		return e
+	}
+	if reserved.ID != v.RepoID || reserved.Name != v.Name || reserved.Kind != v.Kind || reserved.Location != v.Location || reserved.Role != v.Role {
+		return rpc.Errf("precondition_failed", "Repo reservation does not match create job")
 	}
 	repo := restic.Repo{Kind: v.Kind, Location: v.Location}
 	c := restic.New(a.Exec)
@@ -192,7 +196,7 @@ func repoList(ctx context.Context, a *agent.Agent, _ any) (any, error) {
 	}
 	out := make([]map[string]string, 0, len(rs))
 	for _, r := range rs {
-		out = append(out, map[string]string{"id": r.ID, "name": r.Name, "kind": r.Kind, "location": r.Location, "role": r.Role})
+		out = append(out, map[string]string{"id": r.ID, "name": r.Name, "kind": r.Kind, "location": r.Location, "role": r.Role, "status": r.Status})
 	}
 	return map[string]any{"repos": out}, nil
 }

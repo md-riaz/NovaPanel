@@ -37,9 +37,12 @@ func panelBackup(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	if v.RepoID == "" {
 		return nil, rpc.Errf("invalid_argument", "repo_id is required")
 	}
-	repo, err := a.Store.RepoByID(ctx, v.RepoID)
+	repo, err := a.Store.RequireRepoReady(ctx, v.RepoID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, rpc.Errf("invalid_argument", "Unknown repository")
+	}
+	if errors.Is(err, store.ErrRepoNotReady) {
+		return nil, rpc.Errf("precondition_failed", "Repository is not ready")
 	}
 	if err != nil {
 		return nil, err
@@ -52,19 +55,36 @@ func panelBackup(ctx context.Context, a *agent.Agent, args any) (any, error) {
 
 func panelBackupExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
 	var v panelBackupJobArgs
-	if json.Unmarshal(j.Args, &v) != nil || v.RepoID == "" {
+	if json.Unmarshal(j.Args, &v) != nil || v.RepoID == "" || j.ObjectKey != "panel" {
 		return rpc.Errf("bad_request", "Invalid panel backup job")
 	}
-	repo, err := a.Store.RepoByID(ctx, v.RepoID)
+	unlock, err := a.Jobs.LockRepo(ctx, v.RepoID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	repo, err := a.Store.RequireRepoReady(ctx, v.RepoID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return rpc.Errf("precondition_failed", "Panel backup repository was removed")
+	}
+	if errors.Is(err, store.ErrRepoNotReady) {
+		return rpc.Errf("precondition_failed", "Panel backup repository is not ready")
 	}
 	if err != nil {
 		return err
 	}
-	if repo.Role != "panel" {
+	if repo.ID != v.RepoID || repo.Role != "panel" {
 		return rpc.Errf("precondition_failed", "Repository is not the panel repository")
 	}
+	seals, err := a.Store.RepoSecrets(ctx, repo.ID)
+	if err != nil {
+		return err
+	}
+	pw, creds, err := openRepoSecrets(a, seals)
+	if err != nil {
+		return err
+	}
+	defer clear(pw)
 	dir, err := os.MkdirTemp("", "novapanel-selfbackup-*")
 	if err != nil {
 		return err
@@ -121,34 +141,6 @@ func panelBackupExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
 			return e
 		}
 	}
-	pwSeal, err := a.Store.RepoPassword(ctx, repo.ID)
-	if err != nil {
-		return err
-	}
-	pw, err := a.Secret.Open(secret.Sealed{Nonce: pwSeal.Nonce, Ciphertext: pwSeal.Ciphertext})
-	if err != nil {
-		return err
-	}
-	defer clear(pw)
-	var creds repoCreds
-	for _, kind := range []string{"s3", "sftp"} {
-		sealed, e := a.Store.RepoCredential(ctx, repo.ID, kind)
-		if errors.Is(e, sql.ErrNoRows) {
-			continue
-		}
-		if e != nil {
-			return e
-		}
-		plain, e := a.Secret.Open(secret.Sealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext})
-		if e != nil {
-			return e
-		}
-		if e = json.Unmarshal(plain, &creds); e != nil {
-			clear(plain)
-			return e
-		}
-		clear(plain)
-	}
 	snapshot, err := restic.New(a.Exec).BackupTagged(ctx, restic.Repo{Kind: repo.Kind, Location: repo.Location}, string(pw), restic.Credentials{AWSAccessKeyID: creds.AWSAccessKeyID, AWSSecretAccessKey: creds.AWSSecretAccessKey, SSHKey: creds.SSHKey}, dir, "panel-backup-job:"+j.ID)
 	if err != nil {
 		var exitErr *restic.ExitError
@@ -197,58 +189,77 @@ func reconcilePanelBackups(ctx context.Context, a *agent.Agent) error {
 		if err = json.Unmarshal(j.Args, &args); err != nil {
 			return err
 		}
-		repo, e := a.Store.RepoByID(ctx, args.RepoID)
+		if j.ObjectKey != "panel" || args.RepoID == "" {
+			return errors.New("invalid panel backup recovery job")
+		}
+		unlockPanel, e := a.Jobs.LockPanel(ctx)
 		if e != nil {
 			return e
 		}
-		sealed, e := a.Store.RepoPassword(ctx, repo.ID)
+		unlockRepo, e := a.Jobs.LockRepo(ctx, args.RepoID)
 		if e != nil {
+			unlockPanel()
 			return e
 		}
-		pw, e := a.Secret.Open(secret.Sealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext})
+		e = recoverPanelBackup(ctx, a, &j, args)
+		unlockRepo()
+		unlockPanel()
 		if e != nil {
-			return e
-		}
-		var creds repoCreds
-		for _, kind := range []string{"s3", "sftp"} {
-			cs, ce := a.Store.RepoCredential(ctx, repo.ID, kind)
-			if errors.Is(ce, sql.ErrNoRows) {
-				continue
-			}
-			if ce != nil {
-				clear(pw)
-				return ce
-			}
-			plain, ce := a.Secret.Open(secret.Sealed{Nonce: cs.Nonce, Ciphertext: cs.Ciphertext})
-			if ce != nil {
-				clear(pw)
-				return ce
-			}
-			ce = json.Unmarshal(plain, &creds)
-			clear(plain)
-			if ce != nil {
-				clear(pw)
-				return ce
-			}
-		}
-		snapshot, e := restic.New(a.Exec).SnapshotsByTag(ctx, restic.Repo{Kind: repo.Kind, Location: repo.Location}, string(pw), restic.Credentials{AWSAccessKeyID: creds.AWSAccessKeyID, AWSSecretAccessKey: creds.AWSSecretAccessKey, SSHKey: creds.SSHKey}, "panel-backup-job:"+j.ID)
-		clear(pw)
-		if e != nil {
-			return e
-		}
-		if snapshot == "" {
-			continue
-		}
-		j.State, j.Step, j.Code, j.Error = "done", "snapshot_created", "", ""
-		j.Result, _ = json.Marshal(map[string]string{"snapshot_id": snapshot})
-		now := a.Now()
-		j.Updated = now
-		j.Finished = &now
-		if e = a.Store.UpdateJob(ctx, j); e != nil {
 			return e
 		}
 	}
 	return nil
+}
+
+func recoverPanelBackup(ctx context.Context, a *agent.Agent, j *jobs.Job, args panelBackupJobArgs) error {
+	repo, err := a.Store.RequireRepoReady(ctx, args.RepoID)
+	if err != nil {
+		return err
+	}
+	if repo.ID != args.RepoID || repo.Role != "panel" {
+		return rpc.Errf("precondition_failed", "Repository is not the panel repository")
+	}
+	seals, err := a.Store.RepoSecrets(ctx, repo.ID)
+	if err != nil {
+		return err
+	}
+	pw, creds, err := openRepoSecrets(a, seals)
+	if err != nil {
+		return err
+	}
+	defer clear(pw)
+	snapshot, err := restic.New(a.Exec).SnapshotsByTag(ctx, restic.Repo{Kind: repo.Kind, Location: repo.Location}, string(pw), restic.Credentials{AWSAccessKeyID: creds.AWSAccessKeyID, AWSSecretAccessKey: creds.AWSSecretAccessKey, SSHKey: creds.SSHKey}, "panel-backup-job:"+j.ID)
+	if err != nil || snapshot == "" {
+		return err
+	}
+	j.State, j.Step, j.Code, j.Error = "done", "snapshot_created", "", ""
+	j.Result, _ = json.Marshal(map[string]string{"snapshot_id": snapshot})
+	now := a.Now()
+	j.Updated, j.Finished = now, &now
+	return a.Store.UpdateJob(ctx, *j)
+}
+
+func openRepoSecrets(a *agent.Agent, seals store.RepoSecrets) ([]byte, repoCreds, error) {
+	pw, err := a.Secret.Open(secret.Sealed{Nonce: seals.Password.Nonce, Ciphertext: seals.Password.Ciphertext})
+	if err != nil {
+		return nil, repoCreds{}, err
+	}
+	var creds repoCreds
+	for _, sealed := range []store.RepoSealed{seals.S3, seals.SFTP} {
+		if len(sealed.Ciphertext) == 0 {
+			continue
+		}
+		plain, e := a.Secret.Open(secret.Sealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext})
+		if e == nil {
+			e = json.Unmarshal(plain, &creds)
+		}
+		clear(plain)
+		if e != nil {
+			clear(pw)
+			return nil, repoCreds{}, e
+		}
+	}
+	return pw, creds, nil
 }
 
 func copyPrivate(src, dst string) error {

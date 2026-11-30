@@ -86,7 +86,7 @@ though its `Role` is higher — so `firewall.status` (Role A, R/O ✓) is callab
 | `reconcile` | | O | | — | ✓ | ✓ | | `system` (+ per-candidate `site:`/`osuser:`/`db:`/`dbuser:` acquired at execution, fixed order) |
 | `update.check` | | A | ✓ | system:read | | | | |
 | `update.apply` | | O | | — | ✓ | ✓ | ✓ | `system` (D2 signed) |
-| `panel.backup_config` | | O | | — | ✓ | ✓ | | self-backup (B-D11/B20) |
+| `panel.backup_config` | | O | | — | ✓ | ✓ | | primary `panel`, then `repo:<repo_id>`; self-backup (B-D11/B20) |
 | `module.install`/`enable`/`disable` | | O | | — | ✓ | | ✓ | `module:<name>` |
 | `module.status` / `module.list` | | RO | ✓ | system:read | | | | |
 | `audit.tail` | | A | ✓ | system:read | | | | |

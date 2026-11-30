@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,6 +89,14 @@ func TestPanelBackupOwnerOnlyMissingRepoStagingAndSecretAbsence(t *testing.T) {
 	if err = server.ExecuteJob(ctx, &repoJob); err != nil {
 		t.Fatal(err)
 	}
+	pending := server.Dispatch(rpc.WithCaller(ctx, owner), rpc.Request{Verb: "panel.backup_config", Args: json.RawMessage(`{"repo_id":"` + strings.TrimPrefix(repoJob.ObjectKey, "repo:") + `"}`)})
+	if pending.Code != "precondition_failed" {
+		t.Fatalf("pending repo admitted: %+v", pending)
+	}
+	repoJob.State = "done"
+	if err = s.UpdateJob(ctx, repoJob); err != nil {
+		t.Fatal(err)
+	}
 	var repoResult map[string]string
 	if err = json.Unmarshal(repoJob.Result, &repoResult); err != nil {
 		t.Fatal(err)
@@ -111,6 +120,26 @@ func TestPanelBackupOwnerOnlyMissingRepoStagingAndSecretAbsence(t *testing.T) {
 		t.Fatalf("backup admission: %+v", backup)
 	}
 	enqueued := backup.Data.(jobs.EnqueueResult)
+	repoJob.State = "failed"
+	if err = s.UpdateJob(ctx, repoJob); err != nil {
+		t.Fatal(err)
+	}
+	staleJob, err := s.StartJob(ctx, enqueued.Job.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = server.ExecuteJob(ctx, &staleJob); err == nil || !strings.Contains(err.Error(), "not ready") {
+		t.Fatalf("execution did not revalidate readiness: %v", err)
+	}
+	repoJob.State = "done"
+	if err = s.UpdateJob(ctx, repoJob); err != nil {
+		t.Fatal(err)
+	}
+	backup = server.Dispatch(rpc.WithCaller(ctx, owner), rpc.Request{Verb: "panel.backup_config", Args: json.RawMessage(`{"repo_id":"` + repoResult["repo_id"] + `"}`)})
+	if !backup.OK {
+		t.Fatalf("backup readmission: %+v", backup)
+	}
+	enqueued = backup.Data.(jobs.EnqueueResult)
 	job, err := s.StartJob(ctx, enqueued.Job.ID, now)
 	if err != nil {
 		t.Fatal(err)
@@ -176,6 +205,28 @@ func TestPanelBackupOwnerOnlyMissingRepoStagingAndSecretAbsence(t *testing.T) {
 	job2.State, job2.Code, job2.Step = "failed", "interrupted", "running"
 	job2.Error = "process stopped"
 	if err = s.UpdateJob(ctx, job2); err != nil {
+		t.Fatal(err)
+	}
+	repoJob.State = "failed"
+	if err = s.UpdateJob(ctx, repoJob); err != nil {
+		t.Fatal(err)
+	}
+	recoveryFailed := make(chan error, 1)
+	stopNotReady := verbs.StartPanelBackupRecovery(ctx, a, func(err error, _ time.Duration) { recoveryFailed <- err })
+	select {
+	case err = <-recoveryFailed:
+		if !errors.Is(err, store.ErrRepoNotReady) {
+			t.Fatalf("recovery readiness error: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("recovery did not reject unready repo")
+	}
+	stopNotReady()
+	if got, e := s.GetJob(ctx, job2.ID); e != nil || got.State != "failed" {
+		t.Fatalf("unready recovery changed disposition: %+v %v", got, e)
+	}
+	repoJob.State = "done"
+	if err = s.UpdateJob(ctx, repoJob); err != nil {
 		t.Fatal(err)
 	}
 	stop := verbs.StartPanelBackupRecovery(ctx, a, func(err error, _ time.Duration) { t.Errorf("recovery: %v", err) })
