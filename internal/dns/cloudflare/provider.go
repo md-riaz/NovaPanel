@@ -16,7 +16,6 @@ import (
 )
 
 var errProvider = errors.New("cloudflare DNS request failed")
-var errDeferred = errors.New("not implemented in this slice")
 
 // Provider uses zone IDs resolved by the integration probe.
 type Provider struct {
