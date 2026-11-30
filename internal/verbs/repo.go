@@ -72,6 +72,9 @@ func (v *repoCreateArgs) Validate() error {
 	if v.Kind == "local" && !strings.HasPrefix(loc, "/") {
 		return rpc.Errf("invalid_argument", "Local repo location must be absolute")
 	}
+	if v.Kind == "s3" && !strings.HasPrefix(loc, "s3:") || v.Kind == "sftp" && !strings.HasPrefix(loc, "sftp:") {
+		return rpc.Errf("invalid_argument", "Repo location does not match its kind")
+	}
 	if v.Kind == "s3" && (v.Creds == nil || v.Creds.AWSAccessKeyID == "" || v.Creds.AWSSecretAccessKey == "") {
 		return rpc.Errf("invalid_argument", "S3 credentials required")
 	}

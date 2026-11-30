@@ -178,6 +178,23 @@ func (s *Store) CommitTLS(ctx context.Context, siteID, jobID, verb string, stagi
 		if _, err = tx.ExecContext(ctx, "UPDATE domains SET cert_state='issued',cert_staging=?,cert_not_after=? WHERE site_id=?", staging, expiry, siteID); err != nil {
 			return err
 		}
+		if verb == "ssl.issue" || verb == "ssl.renew" {
+			var args string
+			if err = tx.QueryRowContext(ctx, `SELECT args_json FROM jobs WHERE id=?`, jobID).Scan(&args); err != nil {
+				return err
+			}
+			var acmeArgs struct {
+				Wildcard bool `json:"wildcard"`
+			}
+			_ = json.Unmarshal([]byte(args), &acmeArgs)
+			if acmeArgs.Wildcard {
+				if _, err = tx.ExecContext(ctx, `INSERT INTO settings(key,value_json) VALUES(?, 'true') ON CONFLICT(key) DO UPDATE SET value_json='true'`, "tls:wildcard:"+siteID); err != nil {
+					return err
+				}
+			} else if _, err = tx.ExecContext(ctx, `DELETE FROM settings WHERE key=?`, "tls:wildcard:"+siteID); err != nil {
+				return err
+			}
+		}
 		result, err := json.Marshal(struct {
 			NotAfter int64 `json:"not_after"`
 		}{expiry})
@@ -185,6 +202,14 @@ func (s *Store) CommitTLS(ctx context.Context, siteID, jobID, verb string, stagi
 			return err
 		}
 		if verb == "ssl.upload" || verb == "ssl.issue" {
+			var jobArgs string
+			if err = tx.QueryRowContext(ctx, `SELECT args_json FROM jobs WHERE id=?`, jobID).Scan(&jobArgs); err != nil {
+				return err
+			}
+			var issueArgs struct {
+				Wildcard bool `json:"wildcard"`
+			}
+			_ = json.Unmarshal([]byte(jobArgs), &issueArgs)
 			rows, e := tx.QueryContext(ctx, "SELECT fqdn FROM domains WHERE site_id=? ORDER BY is_primary DESC, fqdn", siteID)
 			if e != nil {
 				return e
@@ -202,6 +227,13 @@ func (s *Store) CommitTLS(ctx context.Context, siteID, jobID, verb string, stagi
 			rows.Close()
 			if e != nil {
 				return e
+			}
+			if issueArgs.Wildcard {
+				var primary string
+				if err = tx.QueryRowContext(ctx, `SELECT fqdn FROM domains WHERE site_id=? AND is_primary=1`, siteID).Scan(&primary); err != nil {
+					return err
+				}
+				names = append(names, "*."+primary)
 			}
 			result, err = json.Marshal(struct {
 				FQDNs    []string `json:"fqdns"`

@@ -77,7 +77,14 @@ func TestWorkerDeadlineRequeuesDatabaseIntentUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q.SetAttemptDeadline(func(string) time.Duration { return 25 * time.Millisecond })
+	deadlineCalls := 0
+	q.SetAttemptDeadline(func(string) time.Duration {
+		deadlineCalls++
+		if deadlineCalls == 1 {
+			return 25 * time.Millisecond
+		}
+		return 5 * time.Second
+	})
 	second := make(chan Job, 1)
 	release := make(chan struct{})
 	q.SetRunner(func(ctx context.Context, j *Job) error {

@@ -118,10 +118,13 @@ func (c *Client) Init(ctx context.Context, repo Repo, password string, creds Cre
 		}
 		args = append(args, "-o", "sftp.args=-i "+keyPath+" -o IdentitiesOnly=yes -o BatchMode=yes")
 	}
-	_, stderr, code, runErr := c.Runner.Run(ctx, c.Program, args, exec.RunOpts{Env: env})
-	if code != 0 && strings.Contains(strings.ToLower(string(stderr)), "already initialized") {
-		// An existing repository is accepted only if the write-ahead password
-		// authenticates against it; a location match alone never proves ownership.
+	_, _, code, runErr := c.Runner.Run(ctx, c.Program, args, exec.RunOpts{Env: env})
+	if code != 0 {
+		if runErr != nil && code < 0 {
+			return runErr
+		}
+		// Backend-specific init errors are ambiguous; the saved password must
+		// authenticate against config before an existing repo is accepted.
 		verifyArgs, argErr := c.argv(repo, "cat", "config")
 		if argErr != nil {
 			return argErr
@@ -133,12 +136,9 @@ func (c *Client) Init(ctx context.Context, repo Repo, password string, creds Cre
 		if verifyCode > 0 {
 			return &ExitError{Code: verifyCode}
 		}
-		return verifyErr
-	}
-	if runErr != nil && code < 0 {
-		return runErr
-	}
-	if code != 0 {
+		if verifyErr != nil {
+			return verifyErr
+		}
 		return &ExitError{Code: code}
 	}
 	return nil

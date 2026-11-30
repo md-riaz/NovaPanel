@@ -13,17 +13,18 @@ import (
 )
 
 type fakeRunner struct {
-	calls         int
-	args          []string
-	opts          exec.RunOpts
-	code          int
-	stderr        string
-	err           error
-	passwordFile  string
-	passwordMode  os.FileMode
-	passwordValue string
-	keyMode       os.FileMode
-	keyValue      string
+	calls            int
+	args             []string
+	opts             exec.RunOpts
+	code             int
+	stderr           string
+	err              error
+	existingPassword string
+	passwordFile     string
+	passwordMode     os.FileMode
+	passwordValue    string
+	keyMode          os.FileMode
+	keyValue         string
 }
 
 type scriptedRunner struct {
@@ -168,7 +169,13 @@ func (f *fakeRunner) Run(_ context.Context, _ string, args []string, o exec.RunO
 		}
 	}
 	if len(args) >= 2 && args[len(args)-2] == "cat" && args[len(args)-1] == "config" {
-		return nil, nil, 0, nil
+		if f.existingPassword == "" {
+			return nil, nil, f.code, f.err
+		}
+		if f.passwordValue == f.existingPassword {
+			return nil, nil, 0, nil
+		}
+		return nil, nil, 12, errors.New("wrong password")
 	}
 	return nil, []byte(f.stderr), f.code, f.err
 }
@@ -239,13 +246,21 @@ func TestInitSecretsOffArgvAndPasswordFileLifecycle(t *testing.T) {
 		t.Fatal("S3 credentials were not passed through the environment")
 	}
 }
-func TestInitAlreadyInitializedReplay(t *testing.T) {
-	f := &fakeRunner{code: 1, stderr: "repository already initialized"}
+func TestInitAcceptsExistingRepoOnlyAfterPasswordVerification(t *testing.T) {
+	f := &fakeRunner{code: 1, stderr: "backend-specific init failure", existingPassword: "pw"}
 	if err := New(f).Init(context.Background(), Repo{Kind: "local", Location: "/tmp/repo"}, "pw", Credentials{}); err != nil {
 		t.Fatal(err)
 	}
 	if f.calls != 2 {
 		t.Fatalf("expected authenticated replay verification, got %d commands", f.calls)
+	}
+}
+func TestInitRefusesExistingRepoWithDifferentPassword(t *testing.T) {
+	f := &fakeRunner{code: 1, existingPassword: "other"}
+	err := New(f).Init(context.Background(), Repo{Kind: "sftp", Location: "sftp:user@host:/repo"}, "pw", Credentials{SSHKey: "key"})
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != 12 || f.calls != 2 {
+		t.Fatalf("unverified repo accepted: err=%v calls=%d", err, f.calls)
 	}
 }
 func TestInitExitCodes(t *testing.T) {

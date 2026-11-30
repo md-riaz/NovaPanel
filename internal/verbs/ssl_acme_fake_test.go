@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"novapanel/internal/dns"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -34,6 +35,8 @@ type fakeCA struct {
 	replacements                                []string
 	orders, registrations, challenges, requests int
 	fail                                        bool
+	failChallenge                               bool
+	dnsProvider                                 *dns.Fake
 	lifetime                                    time.Duration
 }
 
@@ -170,9 +173,30 @@ func newFakeCA(t *testing.T, root string) *fakeCA {
 			var i int
 			if strings.HasPrefix(r.URL.Path, "/auth/") {
 				fmt.Sscanf(r.URL.Path, "/auth/%d", &i)
-				write(map[string]any{"status": "pending", "identifier": map[string]string{"type": "dns", "value": f.domains[i]}, "challenges": []any{map[string]any{"type": "http-01", "url": fmt.Sprintf("%s/challenge/%d", base, i), "token": fmt.Sprintf("token%020d", i), "status": "pending"}}})
+				challengeType := "http-01"
+				if f.dnsProvider != nil {
+					challengeType = "dns-01"
+				}
+				write(map[string]any{"status": "pending", "identifier": map[string]string{"type": "dns", "value": f.domains[i]}, "challenges": []any{map[string]any{"type": challengeType, "url": fmt.Sprintf("%s/challenge/%d", base, i), "token": fmt.Sprintf("token%020d", i), "status": "pending"}}})
 			} else if strings.HasPrefix(r.URL.Path, "/challenge/") {
 				fmt.Sscanf(r.URL.Path, "/challenge/%d", &i)
+				if f.dnsProvider != nil {
+					if f.failChallenge {
+						w.WriteHeader(400)
+						write(map[string]any{"type": "urn:ietf:params:acme:error:rejectedIdentifier", "detail": "private test failure"})
+						return
+					}
+					name := "_acme-challenge." + strings.TrimPrefix(f.domains[i], "*.") + "."
+					txt, _ := f.dnsProvider.SnapshotTXT()
+					if len(txt[name]) == 0 {
+						t.Errorf("DNS TXT not published at %s", name)
+						w.WriteHeader(400)
+						return
+					}
+					f.challenges++
+					write(map[string]any{"type": "dns-01", "url": base + r.URL.Path, "status": "valid", "token": fmt.Sprintf("token%020d", i)})
+					return
+				}
 				token := fmt.Sprintf("token%020d", i)
 				b, e := os.ReadFile(filepath.Join(root, ".well-known/acme-challenge", token))
 				if e != nil || !strings.HasPrefix(string(b), token+".") || len(b) != len(token)+44 {
