@@ -12,7 +12,6 @@ import (
 	// Filesystem calls use the existing unix dependency.
 
 	"golang.org/x/sys/unix"
-	"novapanel/internal/rpcerr"
 	"novapanel/internal/validate"
 )
 
@@ -69,6 +68,11 @@ type Webroot struct {
 }
 
 func NewWebroot(root string, domains []string) (*Webroot, error) {
+	for _, d := range domains {
+		if strings.HasPrefix(d, "*.") {
+			return nil, errors.New("wildcard requires DNS-01")
+		}
+	}
 	if err := checkDomains(domains); err != nil {
 		return nil, err
 	}
@@ -202,13 +206,21 @@ func checkDomains(domains []string) error {
 	}
 	seen := make(map[string]bool)
 	for _, d := range domains {
-		if strings.Contains(d, "*") {
-			return rpcerr.Errf("unsupported", "Wildcard ACME requires DNS-01; unsupported in Phase 3")
+		wildcard := strings.HasPrefix(d, "*.")
+		if wildcard {
+			d = strings.TrimPrefix(d, "*.")
 		}
-		if (&validate.V{}).Hostname(d) != nil || net.ParseIP(d) != nil || !strings.Contains(d, ".") || seen[strings.ToLower(d)] {
+		if strings.Contains(d, "*") {
 			return errors.New("invalid ACME domain set")
 		}
-		seen[strings.ToLower(d)] = true
+		key := d
+		if wildcard {
+			key = "*." + d
+		}
+		if (&validate.V{}).Hostname(d) != nil || net.ParseIP(d) != nil || !strings.Contains(d, ".") || seen[strings.ToLower(key)] {
+			return errors.New("invalid ACME domain set")
+		}
+		seen[strings.ToLower(key)] = true
 	}
 	return nil
 }

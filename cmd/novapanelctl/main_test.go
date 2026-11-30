@@ -43,8 +43,12 @@ func TestCtlBackupConfigAlias(t *testing.T) {
 	defer l.Close()
 	s := rpc.NewServer(agent.New())
 	s.WebUID = uint32(os.Geteuid())
-	s.Registry = map[string]rpc.Verb{"panel.backup_config": {Name: "panel.backup_config", Public: true, NewArgs: func() any { return &struct{}{} }, Run: func(context.Context, *agent.Agent, any) (any, error) {
-		return map[string]string{"verb": "panel.backup_config"}, nil
+	s.Registry = map[string]rpc.Verb{"panel.backup_config": {Name: "panel.backup_config", Public: true, NewArgs: func() any {
+		return &struct {
+			RepoID string `json:"repo_id"`
+		}{}
+	}, Run: func(_ context.Context, _ *agent.Agent, args any) (any, error) {
+		return args, nil
 	}}}
 	go func() { _ = s.Serve(l) }()
 	var out bytes.Buffer
@@ -54,5 +58,8 @@ func TestCtlBackupConfigAlias(t *testing.T) {
 	var reply rpc.Reply
 	if err = json.Unmarshal(out.Bytes(), &reply); err != nil || !reply.OK {
 		t.Fatalf("reply=%s err=%v", out.String(), err)
+	}
+	if data, ok := reply.Data.(map[string]any); !ok || data["repo_id"] != "repo-123" {
+		t.Fatalf("reply data=%#v", reply.Data)
 	}
 }

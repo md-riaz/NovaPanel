@@ -32,9 +32,6 @@ func runWithInput(ctx context.Context, args []string, in io.Reader, out io.Write
 	verb := f.Arg(0)
 	if verb == "backup-config" {
 		verb = "panel.backup_config"
-		// Keep the alias's payload explicit as an empty JSON object. The backup
-		// verb accepts optional fields, but does not require positional args.
-		callArgs = map[string]any{}
 	}
 	if *stdinArgs {
 		if f.NArg() != 1 {
