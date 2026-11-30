@@ -857,6 +857,7 @@ acme_use_staging = false              # dev/CI set true
 ssh_port      = 22                    # the never-removable firewall rule (B-D7) pins this
 firewall_window_min = 15              # deadman revert timer default
 update_manifest_url = "https://releases.example/novapanel/stable/manifest.json"  # D2; pubkey is compiled in
+update_dir = "/opt/novapanel"  # D2; versioned releases and atomic current symlink
 rate_limit_rps = 5   rate_limit_burst = 20     # per-token/per-session token bucket (web tier)
 anon_mint_rps = 20   anon_mint_burst = 100     # agent GLOBAL ceiling on session.start mints (web peer = all browsers); backstop, not per-visitor
 login_max_attempts = 5   login_window_sec = 900   totp_max_attempts = 5

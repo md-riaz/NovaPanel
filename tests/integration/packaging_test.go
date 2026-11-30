@@ -17,7 +17,7 @@ func TestPackagingContracts(t *testing.T) {
 	}
 	agent := read("systemd/novapanel-agent.service")
 	web := read("systemd/novapanel-web.service")
-	for _, s := range []string{"NoNewPrivileges=no", "ProtectKernelTunables=yes", "SystemCallFilter=@system-service @privileged", "SystemCallFilter=~@obsolete @swap", "CAP_LINUX_IMMUTABLE", "TimeoutStopSec=30s"} {
+	for _, s := range []string{"ExecStart=/opt/novapanel/current/panel-agent", "NoNewPrivileges=no", "ProtectKernelTunables=yes", "SystemCallFilter=@system-service @privileged", "SystemCallFilter=~@obsolete @swap", "CAP_LINUX_IMMUTABLE", "TimeoutStopSec=30s"} {
 		if !strings.Contains(agent, s) {
 			t.Errorf("agent missing %s", s)
 		}
@@ -27,7 +27,7 @@ func TestPackagingContracts(t *testing.T) {
 			t.Errorf("forbidden %s", s)
 		}
 	}
-	for _, s := range []string{"User=novapanel", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/run/novapanel /var/spool/novapanel/uploads"} {
+	for _, s := range []string{"ExecStart=/opt/novapanel/current/panel-web", "User=novapanel", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/run/novapanel /var/spool/novapanel/uploads"} {
 		if !strings.Contains(web, s) {
 			t.Errorf("web missing %s", s)
 		}
