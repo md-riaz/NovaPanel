@@ -44,6 +44,7 @@ type Config struct {
 	ACMEDirectoryProd    string         `toml:"acme_directory_prod"`
 	ACMEDirectoryStaging string         `toml:"acme_directory_staging"`
 	ACMEEmail            string         `toml:"acme_email"`
+	PublicIP             string         `toml:"public_ip"`
 	ACMEUseStaging       bool           `toml:"acme_use_staging"`
 	SSHPort              int            `toml:"ssh_port"`
 	FirewallWindowMin    int            `toml:"firewall_window_min"`

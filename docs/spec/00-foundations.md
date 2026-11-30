@@ -852,6 +852,7 @@ tls_dir       = "/etc/novapanel/tls"
 acme_directory_prod    = "https://acme-v02.api.letsencrypt.org/directory"
 acme_directory_staging = "https://acme-staging-v02.api.letsencrypt.org/directory"
 acme_email    = ""                    # required before prod issuance; ssl.issue refuses prod if empty
+public_ip     = ""                    # required by dns.verify resolver fallback; IPv4 address of this host
 acme_use_staging = false              # dev/CI set true
 ssh_port      = 22                    # the never-removable firewall rule (B-D7) pins this
 firewall_window_min = 15              # deadman revert timer default
