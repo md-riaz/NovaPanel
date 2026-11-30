@@ -99,8 +99,8 @@ func TestRegressionClaimReplySurvivesCompletionAuditFailure(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if count != 0 {
-		t.Fatal("claim was not consumed")
+	if count != 1 {
+		t.Fatal("consumed claim tombstone was not retained")
 	}
 	if s.Agent.Audit.Healthy() == nil {
 		t.Fatal("audit failure did not latch")
