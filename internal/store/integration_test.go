@@ -122,3 +122,71 @@ func TestCreateIntegrationSealedAtomically(t *testing.T) {
 		t.Fatal("duplicate accepted")
 	}
 }
+
+func TestDeleteIntegrationRequiresManagedDNSRecordsDeleted(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	sealer, err := secret.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := sealer.Seal([]byte("token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	integrationID, _ := id.New()
+	if err := s.CreateIntegration(ctx, integrationID, `{}`, ACMESealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext}, map[string]string{"example.com": "zone-id"}); err != nil {
+		t.Fatal(err)
+	}
+	zone, err := s.DNSZoneByName(ctx, "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	objID, _ := id.New()
+	if err := s.ReserveDNSRecord(ctx, DNSRecord{ObjID: objID, ZoneID: zone.ID, Type: "A", Name: "www.example.com", Value: "192.0.2.1", TTL: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteIntegration(ctx, integrationID); !errors.Is(err, ErrIntegrationHasDNSRecords) {
+		t.Fatalf("delete with managed record: %v", err)
+	}
+	if err := s.MarkDNSRecordDeleting(ctx, objID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveDNSRecord(ctx, objID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteIntegration(ctx, integrationID); err != nil {
+		t.Fatalf("delete after record removal: %v", err)
+	}
+}
+
+func TestRotateIntegrationTokenRejectsZoneSetChange(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	sealer, err := secret.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := sealer.Seal([]byte("token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	integrationID, _ := id.New()
+	if err := s.CreateIntegration(ctx, integrationID, `{}`, ACMESealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext}, map[string]string{"example.com": "zone-id"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO dns_zones(id,integration_id,zone,provider_zone_id,created) VALUES(?,?,?,?,?)`, "01J00000000000000000000000", integrationID, "other.example", "other-id", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RotateIntegrationToken(ctx, integrationID, []string{"example.com"}, ACMESealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext}); !errors.Is(err, ErrIntegrationZoneSetChanged) {
+		t.Fatalf("rotation after zone set change: %v", err)
+	}
+}

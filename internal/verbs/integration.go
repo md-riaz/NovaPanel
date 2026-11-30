@@ -67,6 +67,8 @@ func integrationDelete(ctx context.Context, a *agent.Agent, args any) (any, erro
 	}
 	if err := a.Store.DeleteIntegration(ctx, v.IntegrationID); errors.Is(err, sql.ErrNoRows) {
 		return nil, rpc.Errf("not_found", "Integration not found")
+	} else if errors.Is(err, store.ErrIntegrationHasDNSRecords) {
+		return nil, rpc.Errf("precondition_failed", "Delete managed DNS records before deleting the integration")
 	} else if err != nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}
@@ -104,8 +106,10 @@ func integrationRotate(ctx context.Context, a *agent.Agent, args any) (any, erro
 	if err != nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}
-	if err = a.Store.RotateIntegrationToken(ctx, v.IntegrationID, store.ACMESealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext}); errors.Is(err, sql.ErrNoRows) {
+	if err = a.Store.RotateIntegrationToken(ctx, v.IntegrationID, zones, store.ACMESealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext}); errors.Is(err, sql.ErrNoRows) {
 		return nil, rpc.Errf("not_found", "Integration not found")
+	} else if errors.Is(err, store.ErrIntegrationZoneSetChanged) {
+		return nil, rpc.Errf("conflict", "Integration zones changed during rotation")
 	} else if err != nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}
