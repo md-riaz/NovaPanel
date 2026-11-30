@@ -17,10 +17,10 @@ import (
 // directly, so they are never registered. Each entry is exact file and function, so every other
 // handler-shaped function in internal/verbs still must be registered exactly once.
 var lifecycleStarters = map[string]bool{
-	"internal/verbs/firewall.go:StartFirewallRecovery": true,
-	// Panel backup recovery reconciles restic snapshots committed before a job interruption.
-	"internal/verbs/panel_backup.go:StartPanelBackupRecovery": true,
+	"internal/verbs/firewall.go:StartFirewallRecovery":        true,
 	"internal/verbs/firewall.go:StartFirewallSweep":           true,
+	"internal/verbs/backup.go:StartBackupRecovery":            true,
+	"internal/verbs/panel_backup.go:StartPanelBackupRecovery": true,
 	// Update recovery reconciles the filesystem journal after interrupted jobs are terminalized.
 	"internal/verbs/update.go:StartUpdateRecovery": true,
 	// DNS starters run background reconciliation, not RPC handlers.

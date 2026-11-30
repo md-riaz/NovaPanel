@@ -278,6 +278,9 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	if denied.Code != "forbidden" {
 		t.Fatalf("delete without MFA: %+v", denied)
 	}
+	if e = s.RecordBackup(ctx, store.Backup{ID: "backup1", RepoID: result["repo_id"], TargetKind: "db", TargetRef: "db1", State: "complete", SnapshotID: "snap1", Created: now}); e != nil {
+		t.Fatalf("record backup: %v", e)
+	}
 	del := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.delete", Args: json.RawMessage(`{"repo_id":"` + result["repo_id"] + `"}`)})
 	if !del.OK {
 		t.Fatalf("delete: %+v", del)
@@ -291,7 +294,19 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	}
 	queuedRepo := queuedCreate.Data.(jobs.EnqueueResult)
 	reservationID := strings.TrimPrefix(queuedRepo.Job.ObjectKey, "repo:")
+	panelRecovery := store.Job{ID: "panel-recovery", Verb: "panel.backup_config", ObjectKey: "panel", Effectful: true, Args: json.RawMessage(`{"repo_id":"` + reservationID + `"}`), State: "failed", Code: "interrupted"}
+	if err = s.CreateJob(ctx, panelRecovery); err != nil {
+		t.Fatal(err)
+	}
 	queuedDelete := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.delete", Args: json.RawMessage(`{"repo_id":"` + reservationID + `"}`)})
+	if queuedDelete.Code != "precondition_failed" {
+		t.Fatalf("delete ignored panel recovery: %+v", queuedDelete)
+	}
+	panelRecovery.State, panelRecovery.Code = "done", ""
+	if err = s.UpdateJob(ctx, panelRecovery); err != nil {
+		t.Fatal(err)
+	}
+	queuedDelete = server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.delete", Args: json.RawMessage(`{"repo_id":"` + reservationID + `"}`)})
 	if !queuedDelete.OK {
 		t.Fatalf("delete queued repo: %+v", queuedDelete)
 	}

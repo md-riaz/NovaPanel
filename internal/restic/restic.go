@@ -3,13 +3,17 @@
 package restic
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 
 	"novapanel/internal/exec"
 )
@@ -140,147 +144,276 @@ func (c *Client) Init(ctx context.Context, repo Repo, password string, creds Cre
 	return nil
 }
 
-// Backup adds a directory to an existing repository and returns the snapshot ID.
-func (c *Client) Backup(ctx context.Context, repo Repo, password string, creds Credentials, source string) (string, error) {
-	return c.BackupTagged(ctx, repo, password, creds, source, "")
-}
-
-func (c *Client) BackupTagged(ctx context.Context, repo Repo, password string, creds Credentials, source, tag string) (string, error) {
-	args, err := c.argv(repo, "backup", "--json")
-	if err != nil {
-		return "", err
-	}
-	if tag != "" {
-		args = append(args, "--tag", tag)
-	}
-	args = append(args, source)
-	env, cleanup, err := c.environment(password, creds)
-	if err != nil {
-		return "", err
-	}
-	defer cleanup()
-	out, _, code, runErr := c.Runner.Run(ctx, c.Program, args, exec.RunOpts{Env: env})
-	if runErr != nil && code < 0 {
-		return "", runErr
-	}
-	if code != 0 {
-		return "", &ExitError{Code: code}
-	}
-	var snapshot string
-	for _, line := range strings.Split(string(out), "\n") {
-		var event struct {
-			MessageType string `json:"message_type"`
-			SnapshotID  string `json:"snapshot_id"`
-		}
-		if json.Unmarshal([]byte(line), &event) == nil && event.MessageType == "summary" {
-			snapshot = event.SnapshotID
-		}
-	}
-	if snapshot == "" {
-		return "", errors.New("restic backup returned no snapshot ID")
-	}
-	return snapshot, nil
-}
-
-// SnapshotsByTag returns the newest matching snapshot ID, if any.
-func (c *Client) SnapshotsByTag(ctx context.Context, repo Repo, password string, creds Credentials, tag string) (string, error) {
-	args, err := c.argv(repo, "snapshots", "--json", "--tag", tag)
-	if err != nil {
-		return "", err
-	}
-	env, cleanup, err := c.environment(password, creds)
-	if err != nil {
-		return "", err
-	}
-	defer cleanup()
-	out, _, code, runErr := c.Runner.Run(ctx, c.Program, args, exec.RunOpts{Env: env})
-	if runErr != nil && code < 0 {
-		return "", runErr
-	}
-	if code != 0 {
-		return "", &ExitError{Code: code}
-	}
-	var snapshots []struct {
-		ID string `json:"id"`
-	}
-	if err = json.Unmarshal(out, &snapshots); err != nil {
-		return "", err
-	}
-	if len(snapshots) == 0 {
-		return "", nil
-	}
-	return snapshots[len(snapshots)-1].ID, nil
-}
-
-func (c *Client) environment(password string, creds Credentials) ([]string, func(), error) {
+func (c *Client) run(ctx context.Context, repo Repo, password string, creds Credentials, args []string, stdin io.Reader) ([]byte, error) {
 	if password == "" {
-		return nil, func() {}, errors.New("empty restic password")
+		return nil, errors.New("empty restic password")
 	}
-	if c.TempDir != "" {
-		if err := os.MkdirAll(c.TempDir, 0700); err != nil {
-			return nil, func() {}, err
-		}
+	argv, err := c.argv(repo, args...)
+	if err != nil {
+		return nil, err
 	}
 	f, err := os.CreateTemp(c.TempDir, "novapanel-restic-password-*")
 	if err != nil {
-		return nil, func() {}, err
+		return nil, err
 	}
 	path := f.Name()
+	defer os.Remove(path)
 	if err = f.Chmod(0600); err == nil {
 		_, err = f.WriteString(password)
 	}
 	if err == nil {
 		err = f.Sync()
 	}
-	closeErr := f.Close()
+	ce := f.Close()
 	if err == nil {
-		err = closeErr
+		err = ce
 	}
 	if err != nil {
-		_ = os.Remove(path)
-		return nil, func() {}, err
-	}
-	if err = ValidatePasswordFile(path); err != nil {
-		_ = os.Remove(path)
-		return nil, func() {}, err
+		return nil, err
 	}
 	env := append(filteredEnv(os.Environ()), "RESTIC_PASSWORD_FILE="+path)
-	cleanup := func() { _ = os.Remove(path) }
-	if creds.AWSAccessKeyID != "" || creds.AWSSecretAccessKey != "" {
+	if repo.Kind == "s3" {
+		if creds.AWSAccessKeyID == "" || creds.AWSSecretAccessKey == "" {
+			return nil, errors.New("missing s3 credentials")
+		}
 		env = append(env, "AWS_ACCESS_KEY_ID="+creds.AWSAccessKeyID, "AWS_SECRET_ACCESS_KEY="+creds.AWSSecretAccessKey)
 	}
-	if creds.SSHKey != "" {
+	if repo.Kind == "sftp" {
+		if creds.SSHKey == "" {
+			return nil, errors.New("missing sftp key")
+		}
 		k, e := os.CreateTemp(c.TempDir, "novapanel-restic-key-*")
 		if e != nil {
-			cleanup()
-			return nil, func() {}, e
+			return nil, e
 		}
-		keyPath := k.Name()
+		kp := k.Name()
+		defer os.Remove(kp)
 		if e = k.Chmod(0600); e == nil {
 			_, e = k.WriteString(creds.SSHKey)
 		}
 		if e == nil {
 			e = k.Sync()
 		}
-		ce := k.Close()
+		kc := k.Close()
 		if e == nil {
-			e = ce
+			e = kc
 		}
 		if e != nil {
-			cleanup()
-			_ = os.Remove(keyPath)
-			return nil, func() {}, e
+			return nil, e
 		}
-		if e = ValidatePasswordFile(keyPath); e != nil {
-			cleanup()
-			_ = os.Remove(keyPath)
-			return nil, func() {}, e
-		}
-		env = append(env, "RESTIC_SFTP_COMMAND=ssh -i "+keyPath+" -o IdentitiesOnly=yes -o BatchMode=yes")
-		prior := cleanup
-		cleanup = func() { prior(); _ = os.Remove(keyPath) }
+		env = append(env, "RESTIC_SFTP_COMMAND=ssh -i "+kp+" -o IdentitiesOnly=yes -o BatchMode=yes")
 	}
-	return env, cleanup, nil
+	out, _, code, runErr := c.Runner.Run(ctx, c.Program, argv, exec.RunOpts{Env: env, Stdin: stdin})
+	if code != 0 {
+		return nil, &ExitError{Code: code}
+	}
+	if runErr != nil {
+		return nil, runErr
+	}
+	return out, nil
+}
+
+func (c *Client) runRetry(ctx context.Context, repo Repo, password string, creds Credentials, args []string, stdin io.Reader) ([]byte, error) {
+	out, err := c.run(ctx, repo, password, creds, args, stdin)
+	var x *ExitError
+	if !errors.As(err, &x) || x.Code != 11 {
+		return out, err
+	}
+	if e := c.UnlockStale(ctx, repo, password, creds); e != nil {
+		return nil, e
+	}
+	return c.run(ctx, repo, password, creds, args, stdin)
+}
+
+// Backup adds a directory to an existing repository and returns the snapshot ID.
+func (c *Client) Backup(ctx context.Context, repo Repo, password string, creds Credentials, source string) (string, error) {
+	return c.BackupTagged(ctx, repo, password, creds, source, "")
+}
+
+func (c *Client) BackupTagged(ctx context.Context, repo Repo, password string, creds Credentials, source, tag string) (string, error) {
+	args := []string{"backup", "--json"}
+	if tag != "" {
+		args = append(args, "--tag", tag)
+	}
+	args = append(args, source)
+	out, err := c.runRetry(ctx, repo, password, creds, args, nil)
+	if err != nil {
+		return "", err
+	}
+	id, _, err := backupSummary(out)
+	return id, err
+}
+
+// SnapshotsByTag returns the newest matching snapshot ID, if any.
+func (c *Client) SnapshotsByTag(ctx context.Context, repo Repo, password string, creds Credentials, tag string) (string, error) {
+	snapshots, err := c.Snapshots(ctx, repo, password, creds, tag)
+	if err != nil || len(snapshots) == 0 {
+		return "", err
+	}
+	return snapshots[len(snapshots)-1].ID, nil
+}
+
+func (c *Client) BackupPath(ctx context.Context, repo Repo, password string, creds Credentials, path string, tags []string, host string) (string, int64, error) {
+	if !filepath.IsAbs(path) || strings.ContainsAny(path, "\x00\r\n") || host == "" {
+		return "", 0, errors.New("invalid backup path or host")
+	}
+	args := []string{"backup", "--json", path, "--host", host}
+	for _, tag := range tags {
+		if tag == "" || strings.ContainsAny(tag, "\x00\r\n") {
+			return "", 0, errors.New("invalid backup tag")
+		}
+		args = append(args, "--tag", tag)
+	}
+	out, err := c.runRetry(ctx, repo, password, creds, args, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	return backupSummary(out)
+}
+
+func backupSummary(out []byte) (string, int64, error) {
+	var id string
+	var bytes int64
+	s := bufio.NewScanner(strings.NewReader(string(out)))
+	s.Buffer(make([]byte, 4096), 1<<20)
+	for s.Scan() {
+		var row struct {
+			MessageType string `json:"message_type"`
+			SnapshotID  string `json:"snapshot_id"`
+			TotalBytes  int64  `json:"total_bytes_processed"`
+		}
+		if json.Unmarshal(s.Bytes(), &row) == nil && row.MessageType == "summary" {
+			id = row.SnapshotID
+			bytes = row.TotalBytes
+		}
+	}
+	if e := s.Err(); e != nil {
+		return "", 0, e
+	}
+	if id == "" {
+		return "", 0, errors.New("restic returned no snapshot")
+	}
+	return id, bytes, nil
+}
+
+func (c *Client) BackupDBStream(ctx context.Context, repo Repo, password string, creds Credentials, dbName string, host string, tags ...string) (string, int64, error) {
+	if !databaseNameRE.MatchString(dbName) || host == "" {
+		return "", 0, errors.New("invalid database backup target")
+	}
+	args := []string{"backup", "--json", "--host", host, "--stdin-filename", dbName + ".sql", "--stdin-from-command", "--", "mysqldump", "--single-transaction", "--routines", "--triggers", "--events", dbName}
+	for _, tag := range tags {
+		if tag == "" || strings.ContainsAny(tag, "\x00\r\n") {
+			return "", 0, errors.New("invalid backup tag")
+		}
+		args = append(args[:2], append([]string{"--tag", tag}, args[2:]...)...)
+	}
+	return c.backupDBRetry(ctx, repo, password, creds, args)
+}
+
+var databaseNameRE = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+
+func (c *Client) backupDBRetry(ctx context.Context, repo Repo, password string, creds Credentials, args []string) (string, int64, error) {
+	out, err := c.run(ctx, repo, password, creds, args, nil)
+	var x *ExitError
+	if errors.As(err, &x) && x.Code == 11 {
+		if e := c.UnlockStale(ctx, repo, password, creds); e != nil {
+			return "", 0, e
+		}
+		out, err = c.run(ctx, repo, password, creds, args, nil)
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	return backupSummary(out)
+}
+func (c *Client) Snapshots(ctx context.Context, repo Repo, password string, creds Credentials, tags ...string) ([]Snapshot, error) {
+	args := []string{"snapshots", "--json"}
+	for _, tag := range tags {
+		if tag == "" || strings.ContainsAny(tag, "\x00\r\n") {
+			return nil, errors.New("invalid snapshot tag")
+		}
+		args = append(args, "--tag", tag)
+	}
+	out, e := c.runRetry(ctx, repo, password, creds, args, nil)
+	if e != nil {
+		return nil, e
+	}
+	var s []Snapshot
+	if e = json.Unmarshal(out, &s); e != nil {
+		return nil, e
+	}
+	return s, nil
+}
+
+type Snapshot struct {
+	ID      string    `json:"id"`
+	Time    time.Time `json:"time"`
+	Host    string    `json:"hostname"`
+	Paths   []string  `json:"paths"`
+	Tags    []string  `json:"tags"`
+	Summary struct {
+		Bytes int64 `json:"total_bytes_processed"`
+	} `json:"summary"`
+}
+
+func (c *Client) Verify(ctx context.Context, repo Repo, password string, creds Credentials, mode string, subset int) error {
+	args := []string{"check"}
+	if _, e := c.runRetry(ctx, repo, password, creds, args, nil); e != nil {
+		return e
+	}
+	if mode == "read-data" {
+		if subset < 0 || subset > 6 {
+			return errors.New("invalid read-data subset")
+		}
+		args = append(args, "--read-data-subset", fmt.Sprintf("%d/7", subset+1))
+	} else if mode != "check" {
+		return errors.New("invalid verify mode")
+	}
+	if mode == "read-data" {
+		if _, e := c.runRetry(ctx, repo, password, creds, args, nil); e != nil {
+			return e
+		}
+	}
+	snaps, e := c.Snapshots(ctx, repo, password, creds)
+	if e != nil {
+		return e
+	}
+	if len(snaps) == 0 {
+		return errors.New("no snapshots to restore")
+	}
+	if len(snaps[len(snaps)-1].Paths) == 0 {
+		return errors.New("snapshot has no paths to compare")
+	}
+	scratchDir, e := os.MkdirTemp(c.TempDir, "novapanel-restore-drill-*")
+	if e != nil {
+		return e
+	}
+	defer os.RemoveAll(scratchDir)
+	_, e = c.runRetry(ctx, repo, password, creds, []string{"restore", snaps[len(snaps)-1].ID, "--target", scratchDir}, nil)
+	if e != nil {
+		return e
+	}
+	for _, source := range snaps[len(snaps)-1].Paths {
+		if strings.ContainsAny(source, "\x00\r\n") {
+			return errors.New("invalid snapshot path")
+		}
+		rel := filepath.Clean(source)
+		if filepath.IsAbs(rel) {
+			rel = strings.TrimLeft(rel, string(filepath.Separator))
+		}
+		if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return errors.New("invalid snapshot path")
+		}
+		restored := filepath.Join(scratchDir, rel)
+		if _, e = os.Stat(restored); e != nil {
+			return errors.New("restore drill comparison failed")
+		}
+	}
+	return nil
+}
+func (c *Client) UnlockStale(ctx context.Context, repo Repo, password string, creds Credentials) error {
+	_, e := c.run(ctx, repo, password, creds, []string{"unlock"}, nil)
+	return e
 }
 
 func filteredEnv(in []string) []string {

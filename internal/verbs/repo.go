@@ -210,6 +210,20 @@ func repoDelete(ctx context.Context, a *agent.Agent, args any) (any, error) {
 		return nil, e
 	}
 	defer unlock()
+	unresolved, e := a.Store.HasUnresolvedBackup(ctx, v.RepoID)
+	if e != nil {
+		return nil, e
+	}
+	if unresolved {
+		return nil, rpc.Errf("precondition_failed", "Backup recovery is still pending")
+	}
+	unresolved, e = a.Store.HasUnresolvedPanelBackup(ctx, v.RepoID)
+	if e != nil {
+		return nil, e
+	}
+	if unresolved {
+		return nil, rpc.Errf("precondition_failed", "Panel backup recovery is still pending")
+	}
 	if e := a.Store.DeleteRepo(ctx, v.RepoID); errors.Is(e, sql.ErrNoRows) {
 		return nil, rpc.Errf("not_found", "Repo not found")
 	} else if e != nil {
