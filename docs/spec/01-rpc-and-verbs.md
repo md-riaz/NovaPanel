@@ -68,10 +68,10 @@ though its `Role` is higher — so `firewall.status` (Role A, R/O ✓) is callab
 | `sshkey.add` / `sshkey.remove` | | A | | ssh:write | | | ✓ | public keys only |
 | `sshkey.sftp_only` | | A | | ssh:write | ✓ | | ✓ | sshd render+reload |
 | `sshkey.list` | | RO | ✓ | sites:read | | | | |
-| `backup.create` | | A | | backups:write | ✓ | ✓ | | `backup:<repo>` |
+| `backup.create` | | A | | backups:write | ✓ | ✓ | | `repo:<repo_id>` |
 | `backup.list` | | RO | ✓ | backups:read | | | | |
-| `backup.verify` | | A | | backups:read | ✓ | | | `backup:<repo>` |
-| `backup.restore` | | A | | **backups:restore** | ✓ | ✓ | ✓ | `site:<site_id>` or `db:<db_id>` per target, resolved from `backups.target_ref` before enqueue (excluded scope) |
+| `backup.verify` | | A | | backups:read | ✓ | | | `repo:<repo_id>` |
+| `backup.restore` | | A | | **backups:restore** | ✓ | ✓ | ✓ | `site:<site_id>` or `db:<db_id>` per target, resolved from `backups.target_ref` before enqueue (excluded scope); execution then locks `repo:<repo_id>` second through terminal publication |
 | `firewall.status` | | A | ✓ | system:read | | | | |
 | `firewall.apply` | | A | | **firewall:write** | ✓ | ✓ | ✓ | `firewall` (excluded scope, armed revert) |
 | `firewall.confirm` / `firewall.revert` | | A | | firewall:write | | | ✓ | cancels/fires the deadman (automation can confirm) |
@@ -97,8 +97,8 @@ though its `Role` is higher — so `firewall.status` (Role A, R/O ✓) is callab
 |---|---|---|---|---|---|---|---|---|
 | `user.create`/`update`/`delete`/`set_password` | | O | | — | | | ✓ | first owner via local ctl |
 | `user.list` | | A | ✓ | — | | | | |
-| `repo.create` | | A | | backups:write | ✓ | | ✓ | runs `restic init`; password via claim |
-| `repo.delete` | | A | | backups:write | | | ✓ | |
+| `repo.create` | | A | | backups:write | ✓ | | ✓ | `repo:<repo_id>`; runs `restic init`; password via claim |
+| `repo.delete` | | A | | backups:write | | | ✓ | `repo:<repo_id>` |
 | `repo.list` | | RO | ✓ | backups:read | | | | |
 | `schedule.list`/`set`/`enable`/`disable` | | A | list:✓ | system:read/write | | | | drives F18 |
 | `ols.status` | | A | ✓ | system:read | | | | module (Phase 9, private per-site backend) |

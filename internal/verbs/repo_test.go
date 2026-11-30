@@ -24,6 +24,7 @@ type resticTestRunner struct {
 	args                     []string
 	password, access, secret string
 	mode                     os.FileMode
+	initCode, verifyCode     int
 }
 
 func (r *resticTestRunner) Run(_ context.Context, _ string, args []string, o exec.RunOpts) ([]byte, []byte, int, error) {
@@ -47,10 +48,13 @@ func (r *resticTestRunner) Run(_ context.Context, _ string, args []string, o exe
 		}
 	}
 	if len(args) >= 2 && args[len(args)-2] == "cat" && args[len(args)-1] == "config" {
+		if r.verifyCode != 0 {
+			return nil, nil, r.verifyCode, errors.New("exit")
+		}
 		return nil, nil, 0, nil
 	}
 	if r.calls > 1 {
-		return nil, []byte("repository already initialized"), 1, errors.New("exit")
+		return nil, []byte("repository already initialized"), max(r.initCode, 1), errors.New("exit")
 	}
 	return nil, nil, 0, nil
 }
@@ -124,12 +128,45 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	if runner.password != password || runner.calls != 3 {
 		t.Fatalf("replay password changed or init not replayed: calls=%d", runner.calls)
 	}
+	job.State = "done"
+	if e = s.UpdateJob(ctx, job); e != nil {
+		t.Fatal(e)
+	}
+	runner.initCode, runner.verifyCode = 3, 12
+	failed := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.create", Args: json.RawMessage(`{"name":"failed-init","kind":"local","location":"/srv/restic/failed"}`)})
+	if !failed.OK {
+		t.Fatalf("failed repo admission: %+v", failed)
+	}
+	failedJob := failed.Data.(jobs.EnqueueResult).Job
+	failedJob, e = s.StartJob(ctx, failedJob.ID, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = server.ExecuteJob(ctx, &failedJob); e == nil {
+		t.Fatal("failed init unexpectedly succeeded")
+	}
+	failedJob.State = "failed"
+	failedJob.Code = "precondition_failed"
+	if e = s.UpdateJob(ctx, failedJob); e != nil {
+		t.Fatal(e)
+	}
+	failedRepoID := strings.TrimPrefix(failedJob.ObjectKey, "repo:")
+	if r, err := s.RepoByID(ctx, failedRepoID); err != nil || r.Status != "failed" {
+		t.Fatalf("failed reservation lost or usable: %+v %v", r, err)
+	}
+	if retained, err := s.RepoSecrets(ctx, failedRepoID); err != nil || len(retained.Password.Ciphertext) == 0 {
+		t.Fatalf("failed reservation credential was lost: present=%v err=%v", len(retained.Password.Ciphertext) != 0, err)
+	}
+	if j, err := s.GetJob(ctx, failedJob.ID); err != nil || j.State != "failed" || j.Code != "precondition_failed" {
+		t.Fatalf("failed init job evidence: %+v %v", j, err)
+	}
+	runner.initCode, runner.verifyCode = 0, 0
 	claimed := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "job.claim", Args: json.RawMessage(`{"job_id":"` + job.ID + `","claim":"` + queued.ClaimToken + `"}`)})
 	if !claimed.OK {
 		t.Fatalf("claim: %+v", claimed)
 	}
 	claimBytes, _ := json.Marshal(claimed.Data)
-	if !strings.Contains(string(claimBytes), runner.password) {
+	if !strings.Contains(string(claimBytes), password) {
 		t.Fatalf("claim omitted password: %s", claimBytes)
 	}
 	for _, tc := range []struct {
@@ -150,6 +187,10 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 		}
 		if err = server.ExecuteJob(ctx, &repoJob); err != nil {
 			t.Fatalf("%s init: %v", tc.kind, err)
+		}
+		repoJob.State = "done"
+		if err = s.UpdateJob(ctx, repoJob); err != nil {
+			t.Fatal(err)
 		}
 		var repoResult map[string]string
 		if err = json.Unmarshal(repoJob.Result, &repoResult); err != nil {
@@ -175,6 +216,19 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	raw, _ := json.Marshal(list.Data)
 	if strings.Contains(string(raw), runner.password) || strings.Contains(string(raw), "aws_secret_access_key") {
 		t.Fatalf("secret in repo.list: %s", raw)
+	}
+	var listed struct {
+		Repos []struct{ Name, Status string }
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	status := make(map[string]string, len(listed.Repos))
+	for _, r := range listed.Repos {
+		status[r.Name] = r.Status
+	}
+	if status["primary"] != "ready" || status["failed-init"] != "failed" {
+		t.Fatalf("repo readiness not exposed: %#v", status)
 	}
 	denied := server.Dispatch(rpc.WithCaller(ctx, rpc.Caller{Kind: "user", Role: "admin", Session: "owner"}), rpc.Request{Verb: "repo.delete", Args: json.RawMessage(`{"repo_id":"` + result["repo_id"] + `"}`)})
 	if denied.Code != "forbidden" {

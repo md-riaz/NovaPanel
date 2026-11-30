@@ -154,7 +154,7 @@ moves it into place as the site user. (Large archives/extract run as jobs.)
 ## backups / firewall (Phase 6)
 ```
 repo.create{name, kind:'local'|'sftp'|'s3', location, role?:'site'|'panel', creds?:{…}} → job → {repo_id}  + claim(password)   # Slow (restic init); creds sealed; one panel repo max (else conflict)
-repo.list{}                                            → {repos:[{id,name,kind,location,role}]}
+repo.list{}                                            → {repos:[{id,name,kind,location,role,status:'pending'|'ready'|'failed'}]}
 repo.delete{repo_id}                                    → {}       # MFA
 backup.create{repo_id, target_kind:'site'|'db'|'panel', target_ref} → job → {snapshot_id}
 backup.list{repo_id?, target_ref?}                      → {backups:[{id,snapshot_id,target_kind,target_ref,bytes,created}]}
@@ -176,7 +176,7 @@ dns.record.update{zone, record_id, …}                   → job → {}
 dns.record.delete{zone, record_id}                      → job → {}
 dns.record.list{zone}                                   → {records:[{id,type,name,value,ttl,proxied}]}
 dns.verify{domain}                                      → {points_here:bool, method:'resolver'|'provider'}
-dns.purge{zone, urls?:[string]}                         → job → {}
+dns.purge{zone, urls?:[string]}                         → job → {}  # URLs must belong to zone; empty means whole zone (phase 7 D5)
 ```
 
 ## modules / webhooks (Phase 8–9)

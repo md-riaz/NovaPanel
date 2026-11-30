@@ -494,6 +494,15 @@ CREATE TABLE fw_pending (            -- an armed firewall change awaiting confir
 );
 ```
 
+Repository readiness is derived from the durable `repo.create` job whose `object_key` is `repo:<repos.id>`:
+`queued`/`running` → `pending`, `done` → `ready`, `failed` → `failed`. A repo with no matching create job
+(including a legacy row) is `failed`/unproven and must fail closed. No extra readiness column or migration is
+needed; the resource ULID, sealed secrets, and job state are the durable contract. The matching `repo.create`
+job is the durable readiness proof and must not be pruned while its repo exists. The current code has no
+general job-pruning mechanism, so this ruling adds no pruning machinery. Automatic retries of interrupted
+attempts reuse the same sealed credentials; a terminally failed create job remains failed and retained, with
+no public retry endpoint.
+
 ## Phase 7 — integrations (DNS)
 
 ```sql
