@@ -90,7 +90,18 @@ type Record struct {
   `dns.verify` is built); for a **proxied** record it instead confirms via the provider API
   that the record exists and is proxied (a plain lookup would see Cloudflare IPs). Returns which check
   was used.
-- **`Purge(zone, []string)`** takes URLs (empty = purge-everything for the zone).
+- **D5 — cache purge.** `dns.purge` accepts an empty URL list for whole-zone invalidation, or up to
+  30 HTTP/S URLs satisfying existing URL and hostname validation. Each hostname, case-insensitively
+  and with at most one trailing dot, must equal the selected zone or be its label-boundary subdomain;
+  reject bare suffix matches and malformed hosts at admission and again at execution. Never resolve or
+  fetch URLs, and do not expand token scope. Persist the selector, URLs, zone identity, integration
+  identity and provider zone ID in the job; under `zone:<zone>`, verify the binding before the provider
+  call and replay the same invalidation under F6. A changed binding fails closed. The managed zone and
+  zone-scoped credential establish scope; invalidation creates no durable managed provider object, so
+  object provenance, object deletion, and object secret rotation are N/A. Verification covers apex,
+  subdomain, case, trailing dot, suffix and malformed-host boundaries, refusal before provider calls,
+  binding changes, whole-zone replay and the global gates. Phase 7 closure separately requires DNS-01
+  staging evidence.
 - **DNS-01 adapter:** `ssl.issue` for a wildcard looks up the domain's configured provider+zone; with
   none → `code:"unsupported"`. `PresentTXT/CleanupTXT` set/remove `_acme-challenge.<domain>` TXT;
   wildcard + apex share that name with two values, so Cleanup removes only the value it added. Either
