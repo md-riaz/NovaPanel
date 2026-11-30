@@ -42,6 +42,35 @@ func (s *Store) DNSZoneByName(ctx context.Context, name string) (DNSZone, error)
 	}
 	return z, rows.Err()
 }
+
+// DNSZoneForDomain chooses the most specific configured parent zone.
+func (s *Store) DNSZoneForDomain(ctx context.Context, domain string) (DNSZone, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,integration_id,zone,provider_zone_id FROM dns_zones WHERE ?=zone OR ? LIKE '%.'||zone ORDER BY length(zone) DESC`, domain, domain)
+	if err != nil {
+		return DNSZone{}, err
+	}
+	defer rows.Close()
+	var z DNSZone
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return z, err
+		}
+		return z, sql.ErrNoRows
+	}
+	if err := rows.Scan(&z.ID, &z.IntegrationID, &z.Zone, &z.ProviderZoneID); err != nil {
+		return DNSZone{}, err
+	}
+	var next DNSZone
+	if rows.Next() {
+		if err := rows.Scan(&next.ID, &next.IntegrationID, &next.Zone, &next.ProviderZoneID); err != nil {
+			return DNSZone{}, err
+		}
+		if len(next.Zone) == len(z.Zone) {
+			return DNSZone{}, ErrDNSOwnership
+		}
+	}
+	return z, rows.Err()
+}
 func (s *Store) DNSZoneByID(ctx context.Context, zoneID string) (DNSZone, error) {
 	var z DNSZone
 	err := s.db.QueryRowContext(ctx, `SELECT id,integration_id,zone,provider_zone_id FROM dns_zones WHERE id=?`, zoneID).Scan(&z.ID, &z.IntegrationID, &z.Zone, &z.ProviderZoneID)

@@ -177,7 +177,7 @@ func installedWildcard(root, primary string, now int64) (bool, error) {
 }
 
 func (s sslACMEState) dnsZone(ctx context.Context, domain string) (store.DNSZone, error) {
-	z, err := s.store.DNSZoneByName(ctx, domain)
+	z, err := s.store.DNSZoneForDomain(ctx, domain)
 	if errors.Is(err, sql.ErrNoRows) {
 		return z, rpc.Errf("unsupported", "Wildcard certificates require a configured DNS provider")
 	}
@@ -275,7 +275,7 @@ func (x acmeExecutor) execute(ctx context.Context, j *jobs.Job, verb string, tra
 			if err != nil {
 				return err
 			}
-			names, primary := sslNames(ds)
+			names, primary := sslJobNames(ds, &durable)
 			pair, err := certs.Load(a.Cfg.TLSDir, primary, names, time.UnixMilli(a.Now()))
 			if err != nil {
 				return err

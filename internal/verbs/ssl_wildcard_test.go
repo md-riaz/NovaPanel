@@ -82,6 +82,12 @@ func TestACMEWildcardConfiguredDNSProviderAndTokenSecrecy(t *testing.T) {
 	if job.State != "done" {
 		t.Fatalf("wildcard issuance: state=%s code=%s", job.State, job.Code)
 	}
+	var result struct {
+		FQDNs []string `json:"fqdns"`
+	}
+	if err := json.Unmarshal(job.Result, &result); err != nil || !containsString(result.FQDNs, "*.example.test") {
+		t.Fatalf("wildcard missing from result: %s err=%v", job.Result, err)
+	}
 	installed, err := certs.Load(f.a.Cfg.TLSDir, "example.test", []string{"example.test", "*.example.test"}, time.Now())
 	if err != nil {
 		t.Fatalf("installed wildcard SAN: %v", err)

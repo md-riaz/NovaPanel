@@ -54,7 +54,9 @@ func (d dnsSolver) Present(domain, token, keyAuth string) error {
 }
 func (d dnsSolver) CleanUp(domain, token, keyAuth string) error {
 	info := dns01.GetChallengeInfo(domain, keyAuth)
-	return d.provider.CleanupTXT(d.ctx, info.EffectiveFQDN, info.Value)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return d.provider.CleanupTXT(ctx, info.EffectiveFQDN, info.Value)
 }
 
 // Client is execution-local. Do not log it, copy it, or share it across accounts.
