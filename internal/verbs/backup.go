@@ -1,6 +1,7 @@
 package verbs
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -45,9 +46,9 @@ type backupVerifyJobArgs struct {
 var backupRefPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
 
 func init() {
-	rpc.Register(rpc.Verb{Name: "backup.create", MinRole: rpc.Admin, Scope: "backups:write", Slow: true, Effectful: true, NewArgs: func() any { return &backupCreateArgs{} }, NewJobArgs: func() any { return &backupJobArgs{} }, JobObjectKey: func(v any) string { return "backup:" + v.(*backupJobArgs).RepoID }, ObjectKey: func(v any) string { return "backup:" + v.(*backupCreateArgs).RepoID }, Run: backupCreate, Exec: backupCreateExec})
+	rpc.Register(rpc.Verb{Name: "backup.create", MinRole: rpc.Admin, Scope: "backups:write", Slow: true, Effectful: true, NewArgs: func() any { return &backupCreateArgs{} }, NewJobArgs: func() any { return &backupJobArgs{} }, JobObjectKey: func(v any) string { return "repo:" + v.(*backupJobArgs).RepoID }, ObjectKey: func(v any) string { return "repo:" + v.(*backupCreateArgs).RepoID }, Run: backupCreate, Exec: backupCreateExec})
 	rpc.Register(rpc.Verb{Name: "backup.list", MinRole: rpc.ReadOnly, ReadOnly: true, Scope: "backups:read", NewArgs: func() any { return &backupListArgs{} }, Run: backupList})
-	rpc.Register(rpc.Verb{Name: "backup.verify", MinRole: rpc.Admin, Scope: "backups:read", Slow: true, NewArgs: func() any { return &backupVerifyArgs{} }, NewJobArgs: func() any { return &backupVerifyJobArgs{} }, JobObjectKey: func(v any) string { return "backup:" + v.(*backupVerifyJobArgs).RepoID }, ObjectKey: func(v any) string { return "backup:" + v.(*backupVerifyArgs).RepoID }, Run: backupVerify, Exec: backupVerifyExec})
+	rpc.Register(rpc.Verb{Name: "backup.verify", MinRole: rpc.Admin, Scope: "backups:read", Slow: true, NewArgs: func() any { return &backupVerifyArgs{} }, NewJobArgs: func() any { return &backupVerifyJobArgs{} }, JobObjectKey: func(v any) string { return "repo:" + v.(*backupVerifyJobArgs).RepoID }, ObjectKey: func(v any) string { return "repo:" + v.(*backupVerifyArgs).RepoID }, Run: backupVerify, Exec: backupVerifyExec})
 }
 func (v *backupCreateArgs) Validate() error {
 	if !id.Valid(v.RepoID) || (v.TargetKind != "site" && v.TargetKind != "db" && v.TargetKind != "panel") || !backupRefPattern.MatchString(v.TargetRef) {
@@ -78,8 +79,10 @@ func backupCreate(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
-	if _, e := a.Store.RepoByID(ctx, v.RepoID); errors.Is(e, sql.ErrNoRows) {
+	if _, e := a.Store.RequireRepoReady(ctx, v.RepoID); errors.Is(e, sql.ErrNoRows) {
 		return nil, rpc.Errf("not_found", "Repo not found")
+	} else if errors.Is(e, store.ErrRepoNotReady) {
+		return nil, rpc.Errf("precondition_failed", "Repo is not ready")
 	} else if e != nil {
 		return nil, e
 	}
@@ -88,7 +91,7 @@ func backupCreate(ctx context.Context, a *agent.Agent, args any) (any, error) {
 		return nil, e
 	}
 	arg := backupJobArgs{bid, v.RepoID, v.TargetKind, v.TargetRef}
-	return a.Jobs.Enqueue(ctx, "backup.create", arg, "backup:"+v.RepoID)
+	return a.Jobs.Enqueue(ctx, "backup.create", arg, "repo:"+v.RepoID)
 }
 func backupList(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	v := args.(*backupListArgs)
@@ -110,8 +113,10 @@ func backupVerify(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	if e := v.Validate(); e != nil {
 		return nil, e
 	}
-	if _, e := a.Store.RepoByID(ctx, v.RepoID); errors.Is(e, sql.ErrNoRows) {
+	if _, e := a.Store.RequireRepoReady(ctx, v.RepoID); errors.Is(e, sql.ErrNoRows) {
 		return nil, rpc.Errf("not_found", "Repo not found")
+	} else if errors.Is(e, store.ErrRepoNotReady) {
+		return nil, rpc.Errf("precondition_failed", "Repo is not ready")
 	} else if e != nil {
 		return nil, e
 	}
@@ -119,7 +124,7 @@ func backupVerify(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	if mode == "" {
 		mode = "check"
 	}
-	return a.Jobs.Enqueue(ctx, "backup.verify", backupVerifyJobArgs{v.RepoID, mode}, "backup:"+v.RepoID)
+	return a.Jobs.Enqueue(ctx, "backup.verify", backupVerifyJobArgs{v.RepoID, mode}, "repo:"+v.RepoID)
 }
 
 type backupAccess struct {
@@ -129,36 +134,34 @@ type backupAccess struct {
 
 func (b backupAccess) openRepo(repoID string) (store.Repo, string, restic.Credentials, error) {
 	a, ctx := b.a, b.ctx
-	r, e := a.Store.RepoByID(ctx, repoID)
+	r, e := a.Store.RequireRepoReady(ctx, repoID)
+	if errors.Is(e, sql.ErrNoRows) || errors.Is(e, store.ErrRepoNotReady) {
+		return r, "", restic.Credentials{}, rpc.Errf("precondition_failed", "Repo is not ready")
+	}
 	if e != nil {
-		return r, "", restic.Credentials{}, rpc.Errf("not_found", "Repo not found")
+		return r, "", restic.Credentials{}, e
 	}
 	if a.Secret == nil {
 		return r, "", restic.Credentials{}, rpc.Errf("agent_error", "Backup unavailable")
 	}
-	p, e := a.Store.RepoSecret(ctx, repoID, "password")
+	sealed, e := a.Store.RepoSecrets(ctx, repoID)
 	if e != nil {
 		return r, "", restic.Credentials{}, rpc.Errf("agent_error", "Backup credentials unavailable")
 	}
-	pw, e := a.Secret.Open(secret.Sealed{Nonce: p.Nonce, Ciphertext: p.Ciphertext})
+	pw, e := a.Secret.Open(secret.Sealed{Nonce: sealed.Password.Nonce, Ciphertext: sealed.Password.Ciphertext})
 	if e != nil {
 		return r, "", restic.Credentials{}, rpc.Errf("agent_error", "Backup credentials unavailable")
 	}
 	creds := restic.Credentials{}
-	key := ""
+	var credential store.RepoSealed
 	if r.Kind == "s3" {
-		key = "s3"
+		credential = sealed.S3
 	}
 	if r.Kind == "sftp" {
-		key = "sftp"
+		credential = sealed.SFTP
 	}
-	if key != "" {
-		s, e := a.Store.RepoSecret(ctx, repoID, key)
-		if e != nil {
-			clear(pw)
-			return r, "", creds, rpc.Errf("agent_error", "Backup credentials unavailable")
-		}
-		raw, e := a.Secret.Open(secret.Sealed{Nonce: s.Nonce, Ciphertext: s.Ciphertext})
+	if r.Kind != "local" {
+		raw, e := a.Secret.Open(secret.Sealed{Nonce: credential.Nonce, Ciphertext: credential.Ciphertext})
 		if e != nil {
 			clear(pw)
 			return r, "", creds, rpc.Errf("agent_error", "Backup credentials unavailable")
@@ -178,11 +181,21 @@ func (b backupAccess) openRepo(repoID string) (store.Repo, string, restic.Creden
 	}
 	return r, string(pw), creds, nil
 }
+
+func backupJobKeyMatches(key, repoID string) bool {
+	return key == "repo:"+repoID || key == "backup:"+repoID
+}
+
 func backupCreateExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
 	var v backupJobArgs
-	if json.Unmarshal(j.Args, &v) != nil || !id.Valid(v.BackupID) || !id.Valid(v.RepoID) || j.ObjectKey != "backup:"+v.RepoID {
+	if json.Unmarshal(j.Args, &v) != nil || !id.Valid(v.BackupID) || !id.Valid(v.RepoID) || !backupJobKeyMatches(j.ObjectKey, v.RepoID) {
 		return rpc.Errf("bad_request", "Invalid backup job")
 	}
+	unlock, e := a.Jobs.LockRepo(ctx, v.RepoID)
+	if e != nil {
+		return e
+	}
+	defer unlock()
 	r, pw, creds, e := (backupAccess{a: a, ctx: ctx}).openRepo(v.RepoID)
 	if e != nil {
 		return e
@@ -237,34 +250,7 @@ func ReconcileBackups(ctx context.Context, a *agent.Agent) error {
 			if j.Verb != "backup.create" || j.Code != "interrupted" {
 				continue
 			}
-			var v backupJobArgs
-			if json.Unmarshal(j.Args, &v) != nil || !id.Valid(v.BackupID) || !id.Valid(v.RepoID) || j.ObjectKey != "backup:"+v.RepoID {
-				continue
-			}
-			b, err := a.Store.Backup(ctx, v.BackupID)
-			if errors.Is(err, sql.ErrNoRows) || err == nil && b.State != "running" {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			r, pw, creds, err := (backupAccess{a: a, ctx: ctx}).openRepo(v.RepoID)
-			if err != nil {
-				return err
-			}
-			snaps, snapErr := restic.New(a.Exec).Snapshots(ctx, restic.Repo{Kind: r.Kind, Location: r.Location}, pw, creds, "backup-id:"+v.BackupID)
-			clear([]byte(pw))
-			if snapErr != nil {
-				return snapErr
-			}
-			if len(snaps) == 0 {
-				if err = a.Store.FailBackup(ctx, v.BackupID); err != nil {
-					return err
-				}
-				continue
-			}
-			snap := snaps[0]
-			if err = a.Store.CompleteBackup(ctx, v.BackupID, snap.ID, snap.Summary.Bytes); err != nil {
+			if err = (backupAccess{a: a, ctx: ctx}).reconcile(j); err != nil {
 				return err
 			}
 		}
@@ -272,6 +258,50 @@ func ReconcileBackups(ctx context.Context, a *agent.Agent) error {
 			return nil
 		}
 	}
+}
+
+func (access backupAccess) reconcile(scanned store.Job) error {
+	a, ctx := access.a, access.ctx
+	var v backupJobArgs
+	if json.Unmarshal(scanned.Args, &v) != nil || !id.Valid(v.BackupID) || !id.Valid(v.RepoID) || !backupJobKeyMatches(scanned.ObjectKey, v.RepoID) {
+		return rpc.Errf("bad_request", "Invalid interrupted backup job")
+	}
+	unlock, err := a.Jobs.LockRepo(ctx, v.RepoID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	j, err := a.Store.GetJob(ctx, scanned.ID)
+	if err != nil {
+		return err
+	}
+	if j.Verb != "backup.create" || j.State != "failed" || j.Code != "interrupted" || !backupJobKeyMatches(j.ObjectKey, v.RepoID) || !bytes.Equal(j.Args, scanned.Args) {
+		return rpc.Errf("precondition_failed", "Interrupted backup identity changed")
+	}
+	b, err := a.Store.Backup(ctx, v.BackupID)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && b.State != "running" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if b.RepoID != v.RepoID {
+		return rpc.Errf("precondition_failed", "Backup intent does not match repository")
+	}
+	r, pw, creds, err := (backupAccess{a: a, ctx: ctx}).openRepo(v.RepoID)
+	if err != nil {
+		return err
+	}
+	defer clear([]byte(pw))
+	snaps, err := restic.New(a.Exec).Snapshots(ctx, restic.Repo{Kind: r.Kind, Location: r.Location}, pw, creds, "backup-id:"+v.BackupID)
+	if err != nil {
+		return err
+	}
+	if len(snaps) == 0 {
+		return a.Store.FailBackup(ctx, v.BackupID)
+	}
+	snap := snaps[0]
+	return a.Store.CompleteBackup(ctx, v.BackupID, snap.ID, snap.Summary.Bytes)
 }
 
 // StartBackupRecovery retries reconciliation while the agent is running.
@@ -298,9 +328,14 @@ func StartBackupRecovery(ctx context.Context, a *agent.Agent, failed func(error,
 }
 func backupVerifyExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
 	var v backupVerifyJobArgs
-	if json.Unmarshal(j.Args, &v) != nil || !id.Valid(v.RepoID) || j.ObjectKey != "backup:"+v.RepoID {
+	if json.Unmarshal(j.Args, &v) != nil || !id.Valid(v.RepoID) || !backupJobKeyMatches(j.ObjectKey, v.RepoID) {
 		return rpc.Errf("bad_request", "Invalid backup verification job")
 	}
+	unlock, e := a.Jobs.LockRepo(ctx, v.RepoID)
+	if e != nil {
+		return e
+	}
+	defer unlock()
 	r, pw, creds, e := (backupAccess{a: a, ctx: ctx}).openRepo(v.RepoID)
 	if e != nil {
 		return e
