@@ -138,8 +138,8 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = server.ExecuteJob(ctx, &failedJob); e != nil {
-		t.Fatalf("failed init terminalization: %v", e)
+	if e = server.ExecuteJob(ctx, &failedJob); e == nil {
+		t.Fatal("failed init unexpectedly succeeded")
 	}
 	failedRepoID := strings.TrimPrefix(failedJob.ObjectKey, "repo:")
 	if r, err := s.RepoByID(ctx, failedRepoID); err != nil || r.Status != "failed" {
