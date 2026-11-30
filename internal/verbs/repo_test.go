@@ -206,7 +206,7 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	var listed struct {
 		Repos []struct{ Name, Status string }
 	}
-	if err = json.Unmarshal(raw, &listed); err != nil {
+	if err := json.Unmarshal(raw, &listed); err != nil {
 		t.Fatal(err)
 	}
 	status := make(map[string]string, len(listed.Repos))
