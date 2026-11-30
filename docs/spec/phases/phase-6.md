@@ -18,7 +18,9 @@ Phases 1–4 (jobs, sites, DB). Reads: `00-foundations.md` F6, F7, F10, F11, F12
     input atomically before `restic init`. The only proof that a location is managed is this reservation plus
     successful `restic init` or reopening that location with the exact generated password. Location/name
     matches alone never adopt an existing repository. On replay, the same job and ULID re-open the same
-    sealed input, password, and backend credentials; failed init remains retryable with those exact bytes.
+    sealed input, password, and backend credentials. Automatic retry of an interrupted attempt reuses those
+    exact bytes; once the create job is terminally failed it stays failed and retained, with no public retry
+    endpoint.
     The F19 claim is published once from that durable password before the create job can become `done`.
     `repo.list` derives `pending`/`ready`/`failed` from the matching create job; absent/legacy job evidence
     is `failed` (unproven). Only `ready` repos may be used by backup verbs. A terminal failure retains the
@@ -40,7 +42,9 @@ Phases 1–4 (jobs, sites, DB). Reads: `00-foundations.md` F6, F7, F10, F11, F12
     and intent under that lock, and holds it through complete/failed disposition. `repo.delete` waits for the
     same gate and refuses `precondition_failed` while a `running` backup intent still needs reconciliation;
     after disposition it performs the existing MFA unregister only. No readiness column or migration is
-    needed because jobs are the durable status source; legacy rows without matching job evidence fail closed.
+    needed because jobs are the durable status source; the matching create job evidence must not be pruned
+    while its repo exists. The current code has no general job-pruning mechanism, so no pruning machinery is
+    introduced. Legacy rows without matching job evidence fail closed.
     Follow-up #178 acquires restore target then repo in that fixed order; follow-up #176 uses this same repo
     gate for panel self-backup. `backup.create/list/restore/verify` then
    reference a `repo_id`: per-site path backup
