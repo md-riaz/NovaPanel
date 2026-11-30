@@ -58,4 +58,39 @@ func TestDatabaseClaimCommitIsAtomicAndReplaySafe(t *testing.T) {
 		t.Fatalf("claim recreated: %v", err)
 	}
 }
+
+func TestConsumedClaimRemainsReplayVisible(t *testing.T) {
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	j := Job{ID: "repo-job", Verb: "repo.create", ObjectKey: "repo:repo-id", CreatedBy: "owner", State: "queued", Args: json.RawMessage(`{}`)}
+	if err = s.CreateJobWithClaim(ctx, j, JobClaim{JobID: j.ID, ClaimHash: "hash"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.PublishClaim(ctx, j.ID, []byte("nonce"), []byte("cipher")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ConsumeClaim(ctx, j.ID, "hash", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.PublishClaimOnce(ctx, j.ID, []byte("new-nonce"), []byte("new-cipher")); err != nil {
+		t.Fatalf("replay publication: %v", err)
+	}
+	if _, err = s.ConsumeClaim(ctx, j.ID, "hash", "owner"); err != sql.ErrNoRows {
+		t.Fatalf("consumed claim was available: %v", err)
+	}
+	if _, err = s.db.ExecContext(ctx, "UPDATE job_claims SET expires=0 WHERE job_id=?", j.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DeleteExpiredClaims(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var claimed int
+	if err = s.db.QueryRowContext(ctx, "SELECT claimed FROM job_claims WHERE job_id=?", j.ID).Scan(&claimed); err != nil || claimed != 1 {
+		t.Fatalf("claim tombstone=%d err=%v", claimed, err)
+	}
+}
 func errorsIsNoRows(err error) bool { return err == sql.ErrNoRows }
