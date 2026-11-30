@@ -176,7 +176,7 @@ dns.record.update{zone, record_id, …}                   → job → {}
 dns.record.delete{zone, record_id}                      → job → {}
 dns.record.list{zone}                                   → {records:[{id,type,name,value,ttl,proxied}]}
 dns.verify{domain}                                      → {points_here:bool, method:'resolver'|'provider'}
-dns.purge{zone, urls?:[string]}                         → job → {}
+dns.purge{zone, urls?:[string]}                         → job → {}  # URLs must belong to zone; empty means whole zone (phase 7 D5)
 ```
 
 ## modules / webhooks (Phase 8–9)

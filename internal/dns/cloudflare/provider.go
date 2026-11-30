@@ -223,7 +223,7 @@ func (p *Provider) Verify(ctx context.Context, domain string) (bool, error) {
 	return false, nil
 }
 func (p *Provider) Purge(ctx context.Context, zone string, urls []string) error {
-	if err := dns.ValidatePurgeURLs(urls); err != nil {
+	if err := dns.ValidatePurgeURLs(zone, urls); err != nil {
 		return err
 	}
 	zoneID := p.zones[zone]

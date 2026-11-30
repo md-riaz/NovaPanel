@@ -199,14 +199,20 @@ func TestDNSPurgeExecution(t *testing.T) {
 	}
 	fake := &dns.Fake{}
 	provider := &purgeErrorProvider{Provider: fake}
+	providerCalls := 0
+	z, err := s.DNSZoneByName(ctx, "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
 	a := &agent.Agent{Store: s, Secret: sealer, DNSProvider: func(token string, zones map[string]string) dns.Provider {
+		providerCalls++
 		if token != "purge-token" || zones["example.com"] != "zone" {
 			t.Fatal("incorrect provider binding")
 		}
 		return provider
 	}}
 	for _, urls := range [][]string{nil, {"https://example.com/a"}} {
-		raw, _ := json.Marshal(dnsPurgeArgs{Zone: "example.com", URLs: urls})
+		raw, _ := json.Marshal(dnsPurgeJob{dnsPurgeArgs{Zone: "example.com", URLs: urls}, z.ID, z.IntegrationID, z.ProviderZoneID})
 		j := &jobs.Job{Verb: "dns.purge", ObjectKey: "zone:example.com", Args: raw}
 		if err := (dnsState{a}).execute(ctx, j); err != nil || string(j.Result) != "{}" {
 			t.Fatalf("purge execution: %v", err)
@@ -214,6 +220,30 @@ func TestDNSPurgeExecution(t *testing.T) {
 	}
 	if len(fake.Purges["example.com"]) != 2 || len(fake.Purges["example.com"][0]) != 0 || fake.Purges["example.com"][1][0] != "https://example.com/a" {
 		t.Fatal("incorrect purges")
+	}
+	for _, job := range []dnsPurgeJob{
+		{dnsPurgeArgs{Zone: "example.com", URLs: []string{"https://notexample.com/a"}}, z.ID, z.IntegrationID, z.ProviderZoneID},
+		{dnsPurgeArgs{Zone: "example.com"}, z.ID, z.IntegrationID, "changed"},
+	} {
+		raw, _ := json.Marshal(job)
+		if err := (dnsState{a}).execute(ctx, &jobs.Job{Verb: "dns.purge", ObjectKey: "zone:example.com", Args: raw}); err == nil {
+			t.Fatal("invalid purge job accepted")
+		}
+	}
+	if len(fake.Purges["example.com"]) != 2 || providerCalls != 2 {
+		t.Fatal("invalid job reached provider")
+	}
+	if _, err := dnsPurge(ctx, a, &dnsPurgeArgs{Zone: "example.com", URLs: []string{"https://notexample.com/a"}}); err == nil {
+		t.Fatal("out-of-zone URL admitted")
+	}
+	replay, _ := json.Marshal(dnsPurgeJob{dnsPurgeArgs{Zone: "example.com", URLs: []string{"https://Sub.Example.com./a"}}, z.ID, z.IntegrationID, z.ProviderZoneID})
+	for range 2 {
+		if err := (dnsState{a}).execute(ctx, &jobs.Job{Verb: "dns.purge", ObjectKey: "zone:example.com", Args: replay}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := fake.Purges["example.com"]; len(got) != 4 || got[2][0] != "https://Sub.Example.com./a" || got[3][0] != got[2][0] {
+		t.Fatal("replay changed URL selector")
 	}
 	for _, v := range []dnsPurgeArgs{{Zone: "BAD"}, {Zone: "example.com", URLs: []string{"bad"}}} {
 		if v.Validate() == nil {
@@ -224,7 +254,7 @@ func TestDNSPurgeExecution(t *testing.T) {
 		t.Fatal("missing zone accepted")
 	}
 	provider.err = context.DeadlineExceeded
-	raw, _ := json.Marshal(dnsPurgeArgs{Zone: "example.com"})
+	raw, _ := json.Marshal(dnsPurgeJob{dnsPurgeArgs{Zone: "example.com"}, z.ID, z.IntegrationID, z.ProviderZoneID})
 	j := &jobs.Job{Verb: "dns.purge", ObjectKey: "zone:example.com", Args: raw}
 	if err := (dnsState{a}).execute(ctx, j); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("deadline error was not preserved: %v", err)

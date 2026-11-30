@@ -73,8 +73,24 @@ func TestPurge(t *testing.T) {
 
 func TestValidatePurgeURLs(t *testing.T) {
 	for _, urls := range [][]string{nil, {}, {"http://example.com/a?x=1", "https://example.com/b?q=test"}, {"https://example.com/a%23b"}} {
-		if err := dns.ValidatePurgeURLs(urls); err != nil {
+		if err := dns.ValidatePurgeURLs("example.com", urls); err != nil {
 			t.Fatalf("valid URLs %v: %v", urls, err)
+		}
+	}
+}
+
+func TestPurgeURLZoneBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		url   string
+		valid bool
+	}{
+		{"https://EXAMPLE.COM./a", true}, {"https://Sub.Example.Com/a", true},
+		{"https://notexample.com/a", false}, {"https://example.com.evil/a", false},
+		{"https://bad..example.com/a", false}, {"https://example.com../a", false},
+		{"https://evil.com/a", false},
+	} {
+		if err := dns.ValidatePurgeURLs("example.com", []string{tc.url}); (err == nil) != tc.valid {
+			t.Errorf("%q: %v", tc.url, err)
 		}
 	}
 }
