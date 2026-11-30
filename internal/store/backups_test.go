@@ -15,7 +15,7 @@ func TestBackupRowsFilterAndOrdering(t *testing.T) {
 	if _, e = s.db.ExecContext(ctx, `INSERT INTO repos(id,name,kind,role,location,created) VALUES('repo1','r','local','site','/repo',1)`); e != nil {
 		t.Fatal(e)
 	}
-	for _, b := range []Backup{{ID: "a", RepoID: "repo1", SnapshotID: "snap-a", TargetKind: "site", TargetRef: "site1", Bytes: 12, State: "complete", Created: 10}, {ID: "b", RepoID: "repo1", SnapshotID: "snap-b", TargetKind: "db", TargetRef: "db1", Bytes: 24, State: "complete", Created: 20}} {
+	for _, b := range []Backup{{ID: "a", RepoID: "repo1", SnapshotID: "snap-a", TargetKind: "site", TargetRef: "site1", Bytes: 12, State: "complete", Created: 10}, {ID: "b", RepoID: "repo1", SnapshotID: "snap-b", TargetKind: "db", TargetRef: "db1", Bytes: 24, State: "complete", Created: 20}, {ID: "c", RepoID: "repo1", TargetKind: "site", TargetRef: "site1", State: "failed", Created: 30}} {
 		if e = s.RecordBackup(ctx, b); e != nil {
 			t.Fatal(e)
 		}
