@@ -84,6 +84,15 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	now := time.Now().UnixMilli()
 	caller := rpc.Caller{Kind: "user", Role: "admin", Session: "owner", MFAat: now, Scopes: []string{"backups:write", "backups:read"}}
 	server := rpc.NewServer(a)
+	for _, raw := range []string{
+		`{"name":"wrong-s3","kind":"s3","location":"sftp:user@host:/repo","creds":{"aws_access_key_id":"key","aws_secret_access_key":"secret"}}`,
+		`{"name":"wrong-sftp","kind":"sftp","location":"s3:bucket/repo","creds":{"ssh_key":"key"}}`,
+	} {
+		bad := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.create", Args: json.RawMessage(raw)})
+		if bad.OK || bad.Code != "invalid_argument" || runner.calls != 0 {
+			t.Fatalf("mismatched backend location accepted: %+v", bad)
+		}
+	}
 	reply := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.create", Args: json.RawMessage(`{"name":"primary","kind":"local","location":"/srv/restic/primary","role":"panel"}`)})
 	if !reply.OK {
 		t.Fatalf("create admission: %+v", reply)
