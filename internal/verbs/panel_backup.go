@@ -7,6 +7,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
+
+	"github.com/pelletier/go-toml/v2"
 
 	"novapanel/internal/acme"
 	"novapanel/internal/agent"
@@ -15,10 +18,11 @@ import (
 	"novapanel/internal/restic"
 	"novapanel/internal/rpc"
 	"novapanel/internal/secret"
+	"novapanel/internal/store"
 )
 
 type panelBackupArgs struct {
-	RepoID string `json:"repo_id,omitempty"`
+	RepoID string `json:"repo_id"`
 }
 type panelBackupJobArgs struct {
 	RepoID string `json:"repo_id"`
@@ -30,14 +34,17 @@ func init() {
 
 func panelBackup(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	v := args.(*panelBackupArgs)
-	repo, err := a.Store.PanelRepo(ctx)
+	if v.RepoID == "" {
+		return nil, rpc.Errf("invalid_argument", "repo_id is required")
+	}
+	repo, err := a.Store.RepoByID(ctx, v.RepoID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, rpc.Errf("precondition_failed", "Panel backup repository is not configured")
+		return nil, rpc.Errf("invalid_argument", "Unknown repository")
 	}
 	if err != nil {
 		return nil, err
 	}
-	if v.RepoID != "" && v.RepoID != repo.ID {
+	if repo.Role != "panel" {
 		return nil, rpc.Errf("precondition_failed", "Requested repository is not the panel repository")
 	}
 	return a.Jobs.Enqueue(ctx, "panel.backup_config", panelBackupJobArgs{RepoID: repo.ID}, "panel")
@@ -84,7 +91,14 @@ func panelBackupExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
 	if configPath == "" {
 		configPath = config.DefaultPath
 	}
-	if err = copyPrivate(configPath, filepath.Join(dir, "agent.toml")); err != nil {
+	if err = copyPrivate(configPath, filepath.Join(dir, "agent.toml")); errors.Is(err, os.ErrNotExist) {
+		b, marshalErr := toml.Marshal(a.Cfg)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		err = write("agent.toml", b)
+	}
+	if err != nil {
 		return err
 	}
 	if err = copyPrivate(a.Cfg.SealKeyPath, filepath.Join(dir, "seal.key")); err != nil {
@@ -135,7 +149,7 @@ func panelBackupExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
 		}
 		clear(plain)
 	}
-	snapshot, err := restic.New(a.Exec).Backup(ctx, restic.Repo{Kind: repo.Kind, Location: repo.Location}, string(pw), restic.Credentials{AWSAccessKeyID: creds.AWSAccessKeyID, AWSSecretAccessKey: creds.AWSSecretAccessKey, SSHKey: creds.SSHKey}, dir)
+	snapshot, err := restic.New(a.Exec).BackupTagged(ctx, restic.Repo{Kind: repo.Kind, Location: repo.Location}, string(pw), restic.Credentials{AWSAccessKeyID: creds.AWSAccessKeyID, AWSSecretAccessKey: creds.AWSSecretAccessKey, SSHKey: creds.SSHKey}, dir, "panel-backup-job:"+j.ID)
 	if err != nil {
 		var exitErr *restic.ExitError
 		if errors.As(err, &exitErr) {
@@ -146,6 +160,94 @@ func panelBackupExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
 	b, _ := json.Marshal(map[string]string{"snapshot_id": snapshot})
 	j.Result = b
 	j.Step = "snapshot_created"
+	return nil
+}
+
+// StartPanelBackupRecovery reconciles snapshots committed before a job process died.
+func StartPanelBackupRecovery(ctx context.Context, a *agent.Agent, failed func(error, time.Duration)) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			err := reconcilePanelBackups(ctx, a)
+			if err != nil && failed != nil {
+				failed(err, time.Minute)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Minute):
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
+func reconcilePanelBackups(ctx context.Context, a *agent.Agent) error {
+	items, err := a.Store.ListJobs(ctx, store.JobFilter{State: "failed", Verb: "panel.backup_config", Limit: 200})
+	if err != nil {
+		return err
+	}
+	for _, j := range items {
+		if j.Code != "interrupted" {
+			continue
+		}
+		var args panelBackupJobArgs
+		if err = json.Unmarshal(j.Args, &args); err != nil {
+			return err
+		}
+		repo, e := a.Store.RepoByID(ctx, args.RepoID)
+		if e != nil {
+			return e
+		}
+		sealed, e := a.Store.RepoPassword(ctx, repo.ID)
+		if e != nil {
+			return e
+		}
+		pw, e := a.Secret.Open(secret.Sealed{Nonce: sealed.Nonce, Ciphertext: sealed.Ciphertext})
+		if e != nil {
+			return e
+		}
+		var creds repoCreds
+		for _, kind := range []string{"s3", "sftp"} {
+			cs, ce := a.Store.RepoCredential(ctx, repo.ID, kind)
+			if errors.Is(ce, sql.ErrNoRows) {
+				continue
+			}
+			if ce != nil {
+				clear(pw)
+				return ce
+			}
+			plain, ce := a.Secret.Open(secret.Sealed{Nonce: cs.Nonce, Ciphertext: cs.Ciphertext})
+			if ce != nil {
+				clear(pw)
+				return ce
+			}
+			ce = json.Unmarshal(plain, &creds)
+			clear(plain)
+			if ce != nil {
+				clear(pw)
+				return ce
+			}
+		}
+		snapshot, e := restic.New(a.Exec).SnapshotsByTag(ctx, restic.Repo{Kind: repo.Kind, Location: repo.Location}, string(pw), restic.Credentials{AWSAccessKeyID: creds.AWSAccessKeyID, AWSSecretAccessKey: creds.AWSSecretAccessKey, SSHKey: creds.SSHKey}, "panel-backup-job:"+j.ID)
+		clear(pw)
+		if e != nil {
+			return e
+		}
+		if snapshot == "" {
+			continue
+		}
+		j.State, j.Step, j.Code, j.Error = "done", "snapshot_created", "", ""
+		j.Result, _ = json.Marshal(map[string]string{"snapshot_id": snapshot})
+		now := a.Now()
+		j.Updated = now
+		j.Finished = &now
+		if e = a.Store.UpdateJob(ctx, j); e != nil {
+			return e
+		}
+	}
 	return nil
 }
 

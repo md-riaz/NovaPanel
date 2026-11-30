@@ -157,7 +157,26 @@ type backupRunner struct {
 func (f *backupRunner) Run(_ context.Context, _ string, args []string, o exec.RunOpts) ([]byte, []byte, int, error) {
 	f.args = append([]string(nil), args...)
 	f.opts = o
+	for _, arg := range args {
+		if arg == "snapshots" {
+			return []byte(`[{"id":"abc123"}]`), nil, 0, nil
+		}
+	}
 	return []byte(`{"message_type":"summary","snapshot_id":"abc123"}`), nil, 0, nil
+}
+
+func TestSnapshotsByTag(t *testing.T) {
+	f := &backupRunner{}
+	c := New(f)
+	c.TempDir = t.TempDir()
+	id, err := c.SnapshotsByTag(context.Background(), Repo{Kind: "local", Location: "/repo"}, "repo-password", Credentials{}, "panel-backup-job:job-1")
+	if err != nil || id != "abc123" {
+		t.Fatalf("snapshot=%q err=%v", id, err)
+	}
+	joined := strings.Join(f.args, " ")
+	if !strings.Contains(joined, "snapshots --json --tag panel-backup-job:job-1") {
+		t.Fatalf("unexpected arguments: %v", f.args)
+	}
 }
 func TestBackupUsesPasswordFileAndReturnsSnapshot(t *testing.T) {
 	f := &backupRunner{}

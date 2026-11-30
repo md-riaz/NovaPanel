@@ -142,10 +142,18 @@ func (c *Client) Init(ctx context.Context, repo Repo, password string, creds Cre
 
 // Backup adds a directory to an existing repository and returns the Restic snapshot ID.
 func (c *Client) Backup(ctx context.Context, repo Repo, password string, creds Credentials, source string) (string, error) {
-	args, err := c.argv(repo, "backup", "--json", source)
+	return c.BackupTagged(ctx, repo, password, creds, source, "")
+}
+
+func (c *Client) BackupTagged(ctx context.Context, repo Repo, password string, creds Credentials, source, tag string) (string, error) {
+	args, err := c.argv(repo, "backup", "--json")
 	if err != nil {
 		return "", err
 	}
+	if tag != "" {
+		args = append(args, "--tag", tag)
+	}
+	args = append(args, source)
 	env, cleanup, err := c.environment(password, creds)
 	if err != nil {
 		return "", err
@@ -172,6 +180,36 @@ func (c *Client) Backup(ctx context.Context, repo Repo, password string, creds C
 		return "", errors.New("restic backup returned no snapshot ID")
 	}
 	return snapshot, nil
+}
+
+// SnapshotsByTag returns the newest matching snapshot ID, if any.
+func (c *Client) SnapshotsByTag(ctx context.Context, repo Repo, password string, creds Credentials, tag string) (string, error) {
+	args, err := c.argv(repo, "snapshots", "--json", "--tag", tag)
+	if err != nil {
+		return "", err
+	}
+	env, cleanup, err := c.environment(password, creds)
+	if err != nil {
+		return "", err
+	}
+	defer cleanup()
+	out, _, code, runErr := c.Runner.Run(ctx, c.Program, args, exec.RunOpts{Env: env})
+	if runErr != nil && code < 0 {
+		return "", runErr
+	}
+	if code != 0 {
+		return "", &ExitError{Code: code}
+	}
+	var snapshots []struct {
+		ID string `json:"id"`
+	}
+	if err = json.Unmarshal(out, &snapshots); err != nil {
+		return "", err
+	}
+	if len(snapshots) == 0 {
+		return "", nil
+	}
+	return snapshots[len(snapshots)-1].ID, nil
 }
 
 func (c *Client) environment(password string, creds Credentials) ([]string, func(), error) {

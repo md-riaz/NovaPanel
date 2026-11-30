@@ -26,7 +26,7 @@ func runWithInput(ctx context.Context, args []string, in io.Reader, out io.Write
 		return err
 	}
 	if f.NArg() < 1 {
-		return fmt.Errorf("usage: novapanelctl [-socket path] ping|agent.info|service.status UNIT|service.restart UNIT|backup-config")
+		return fmt.Errorf("usage: novapanelctl [-socket path] ping|agent.info|service.status UNIT|service.restart UNIT|backup-config REPO_ID")
 	}
 	var callArgs any = struct{}{}
 	verb := f.Arg(0)
@@ -49,9 +49,12 @@ func runWithInput(ctx context.Context, args []string, in io.Reader, out io.Write
 	} else {
 		switch f.Arg(0) {
 		case "backup-config":
-			if f.NArg() != 1 {
-				return fmt.Errorf("unexpected arguments")
+			if f.NArg() != 2 || f.Arg(1) == "" {
+				return fmt.Errorf("backup-config requires a repo id")
 			}
+			callArgs = struct {
+				RepoID string `json:"repo_id"`
+			}{f.Arg(1)}
 		case "service.status", "service.restart":
 			if f.NArg() != 2 {
 				return fmt.Errorf("service verb requires one unit")

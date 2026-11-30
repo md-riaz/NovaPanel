@@ -18,6 +18,7 @@ import (
 	"novapanel/internal/rpc"
 	"novapanel/internal/secret"
 	"novapanel/internal/store"
+	"novapanel/internal/verbs"
 )
 
 func TestPanelBackupOwnerOnlyMissingRepoStagingAndSecretAbsence(t *testing.T) {
@@ -71,7 +72,7 @@ func TestPanelBackupOwnerOnlyMissingRepoStagingAndSecretAbsence(t *testing.T) {
 		}
 	}
 	missing := server.Dispatch(rpc.WithCaller(ctx, owner), rpc.Request{Verb: "panel.backup_config", Args: json.RawMessage(`{}`)})
-	if missing.Code != "precondition_failed" {
+	if missing.Code != "invalid_argument" {
 		t.Fatalf("missing panel repo code=%s", missing.Code)
 	}
 
@@ -100,6 +101,9 @@ func TestPanelBackupOwnerOnlyMissingRepoStagingAndSecretAbsence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err = s.CreateACMEAccount(ctx, account.Name, store.ACMESealed(account.Sealed)); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(a.Cfg.ConfigPath); err != nil {
 		t.Fatal(err)
 	}
 	backup := server.Dispatch(rpc.WithCaller(ctx, owner), rpc.Request{Verb: "panel.backup_config", Args: json.RawMessage(`{"repo_id":"` + repoResult["repo_id"] + `"}`)})
@@ -159,6 +163,37 @@ func TestPanelBackupOwnerOnlyMissingRepoStagingAndSecretAbsence(t *testing.T) {
 	}
 	if runner.password == "" {
 		t.Fatal("test restic runner did not receive password via RESTIC_PASSWORD_FILE")
+	}
+	// Model a process dying after restic committed but before the job result was saved.
+	backup2 := server.Dispatch(rpc.WithCaller(ctx, owner), rpc.Request{Verb: "panel.backup_config", Args: json.RawMessage(`{"repo_id":"` + repoResult["repo_id"] + `"}`)})
+	if !backup2.OK {
+		t.Fatalf("backup admission: %+v", backup2)
+	}
+	job2, err := s.StartJob(ctx, backup2.Data.(jobs.EnqueueResult).Job.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job2.State, job2.Code, job2.Step = "failed", "interrupted", "running"
+	job2.Error = "process stopped"
+	if err = s.UpdateJob(ctx, job2); err != nil {
+		t.Fatal(err)
+	}
+	stop := verbs.StartPanelBackupRecovery(ctx, a, func(err error, _ time.Duration) { t.Errorf("recovery: %v", err) })
+	defer stop()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		got, e := s.GetJob(ctx, job2.ID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if got.State == "done" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	recovered, err := s.GetJob(ctx, job2.ID)
+	if err != nil || recovered.State != "done" || !strings.Contains(string(recovered.Result), "snapshot-recovered") {
+		t.Fatalf("snapshot not reconciled: %+v %v", recovered, err)
 	}
 	if !strings.Contains(strings.Join(runner.args, " "), "backup") {
 		t.Fatal("restic backup argv missing backup action")

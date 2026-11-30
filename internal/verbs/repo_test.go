@@ -58,6 +58,11 @@ func (r *resticTestRunner) Run(_ context.Context, _ string, args []string, o exe
 			return []byte(`{"message_type":"summary","snapshot_id":"snapshot-123"}`), nil, 0, nil
 		}
 	}
+	for _, arg := range args {
+		if arg == "snapshots" {
+			return []byte(`[{"id":"snapshot-recovered"}]`), nil, 0, nil
+		}
+	}
 	if r.calls > 1 {
 		return nil, []byte("repository already initialized"), 1, errors.New("exit")
 	}

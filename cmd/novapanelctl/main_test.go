@@ -48,7 +48,7 @@ func TestCtlBackupConfigAlias(t *testing.T) {
 	}}}
 	go func() { _ = s.Serve(l) }()
 	var out bytes.Buffer
-	if err = run(context.Background(), []string{"-socket", l.Addr().String(), "backup-config"}, &out); err != nil {
+	if err = run(context.Background(), []string{"-socket", l.Addr().String(), "backup-config", "repo-123"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	var reply rpc.Reply
