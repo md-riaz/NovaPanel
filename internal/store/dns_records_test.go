@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"novapanel/internal/dns"
@@ -128,5 +129,86 @@ func TestDNSRecordReplay(t *testing.T) {
 	}
 	if _, err := s.DNSRecord(ctx, objID); err != sql.ErrNoRows {
 		t.Fatalf("record remains: %v", err)
+	}
+}
+
+func TestDeleteManagedDNSRecordMatchesNameAndTypeWithoutProviderID(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	sealed, err := secret.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, err := sealed.Seal([]byte("token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	integrationID, _ := id.New()
+	if err = s.CreateIntegration(ctx, integrationID, "{}", ACMESealed{Nonce: credential.Nonce, Ciphertext: credential.Ciphertext}, map[string]string{"example.com": "zone"}); err != nil {
+		t.Fatal(err)
+	}
+	zone, err := s.DNSZoneByName(ctx, "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &dns.Fake{}
+	objID, _ := id.New()
+	r := DNSRecord{ObjID: objID, ZoneID: zone.ID, Type: "A", Name: "www.example.com", Value: "192.0.2.1", TTL: 1, Phase: "deleting"}
+	if err = s.ReserveDNSRecord(ctx, DNSRecord{ObjID: objID, ZoneID: zone.ID, Type: r.Type, Name: r.Name, Value: r.Value, TTL: r.TTL}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.MarkDNSRecordDeleting(ctx, objID); err != nil {
+		t.Fatal(err)
+	}
+	foreignTXT := dns.Record{ID: "foreign-txt", Type: "TXT", Name: r.Name, Value: "foreign", TTL: 1}
+	if _, err = p.Create(ctx, "example.com", foreignTXT); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DeleteManagedDNSRecord(ctx, p, "example.com", r); err != nil {
+		t.Fatalf("different type blocked delete: %v", err)
+	}
+
+	objID, _ = id.New()
+	r.ObjID = objID
+	if err = s.ReserveDNSRecord(ctx, DNSRecord{ObjID: objID, ZoneID: zone.ID, Type: r.Type, Name: r.Name, Value: r.Value, TTL: r.TTL}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.MarkDNSRecordDeleting(ctx, objID); err != nil {
+		t.Fatal(err)
+	}
+	foreignA := dns.Record{ID: "foreign-a", Type: "A", Name: r.Name, Value: "192.0.2.99", TTL: 1}
+	if _, err = p.Create(ctx, "example.com", foreignA); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DeleteManagedDNSRecord(ctx, p, "example.com", r); !errors.Is(err, ErrDNSOwnership) {
+		t.Fatalf("same type did not fail safe: %v", err)
+	}
+	remaining, _ := p.List(ctx, "example.com")
+	if len(remaining) != 2 {
+		t.Fatalf("foreign records deleted: %d remain", len(remaining))
+	}
+
+	objID, _ = id.New()
+	r.ObjID = objID
+	if err = s.ReserveDNSRecord(ctx, DNSRecord{ObjID: objID, ZoneID: zone.ID, Type: r.Type, Name: r.Name, Value: r.Value, TTL: r.TTL}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.MarkDNSRecordDeleting(ctx, objID); err != nil {
+		t.Fatal(err)
+	}
+	ownedTXT := dns.Record{ID: "owned-txt", Type: "TXT", Name: r.Name, Value: "changed", TTL: 1, Comment: dnsComment(objID)}
+	if _, err = p.Create(ctx, "example.com", ownedTXT); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DeleteManagedDNSRecord(ctx, p, "example.com", r); err != nil {
+		t.Fatalf("owned record with changed type: %v", err)
+	}
+	remaining, _ = p.List(ctx, "example.com")
+	if len(remaining) != 2 {
+		t.Fatalf("owned changed-type record remains: %d records", len(remaining))
 	}
 }

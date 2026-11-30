@@ -79,7 +79,9 @@ though its `Role` is higher — so `firewall.status` (Role A, R/O ✓) is callab
 | `dns.record.list` | | RO | ✓ | dns:read | | | | |
 | `dns.verify` | | A | | dns:read | | | | resolver + provider check |
 | `dns.purge` | | A | | dns:write | ✓ | | | `zone:<zone>` |
-| `integration.set` | | A | | — | | | ✓ | stores sealed provider token |
+| `integration.set` | | A | | — | | | ✓ | probes all existing plus requested zones; existing provider zone identities cannot rebind; stores sealed provider token only after complete stable coverage |
+| `integration.delete` | | A | | — | | | ✓ | synchronous/local-only; under integration→zone locks requires **every** managed DNS row gone, then atomically removes the stable-ULID integration, zone bindings, and sealed token; otherwise `precondition_failed` with all state retained |
+| `integration.rotate` | | A | | — | | | ✓ | stable integration ULID; under integration→zone locks requires complete probes matching every stored provider zone identity, then atomically replaces the sealed token |
 | `job.status` / `job.list` | | RO | ✓ | system:read | | | | |
 | `job.claim` | | RO | | — | | | | one-shot secret (F6) |
 | `job.cancel` | | A | | system:write | | | | |
