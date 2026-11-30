@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"novapanel/internal/agent"
@@ -88,7 +90,22 @@ func updateApplyExec(ctx context.Context, a *agent.Agent, j *jobs.Job) error {
 	if m.Version != v.To {
 		return rpc.Errf("forbidden", "stored update version mismatch")
 	}
-	current, err := update.CurrentVersion(a.Cfg.UpdateDir)
+	if _, statErr := os.Lstat(filepath.Join(a.Cfg.UpdateDir, "current")); os.IsNotExist(statErr) {
+		agentBinary, exeErr := os.Executable()
+		if exeErr != nil {
+			return exeErr
+		}
+		if err = update.Bootstrap(a.Cfg.UpdateDir, version.Version, map[string]string{
+			"panel-agent":  agentBinary,
+			"panel-web":    "/usr/bin/novapanel-web",
+			"novapanelctl": "/usr/bin/novapanelctl",
+		}); err != nil {
+			return err
+		}
+	} else if statErr != nil {
+		return statErr
+	}
+	current, err := update.CurrentVersion(a.Cfg.UpdateDir, version.Version)
 	if err != nil {
 		return err
 	}
@@ -161,7 +178,7 @@ func StartUpdateRecovery(ctx context.Context, a *agent.Agent, failed func(error,
 
 func updateHooks(a *agent.Agent) (func(context.Context) error, func(context.Context) error) {
 	restart := func(c context.Context) error {
-		_, _, code, err := a.Exec.Run(c, platform.Systemctl, []string{"restart", "novapanel-agent.service"}, exec.RunOpts{})
+		_, _, code, err := a.Exec.Run(c, platform.Systemctl, []string{"restart", "--no-block", "novapanel-agent.service", "novapanel-web.service"}, exec.RunOpts{})
 		if err != nil {
 			return err
 		}

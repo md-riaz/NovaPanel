@@ -2,6 +2,7 @@ package update
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -299,6 +300,10 @@ func Unpack(r io.Reader, dir string, a Artifact) error {
 	return nil
 }
 
+func unpackDownloaded(r io.Reader, dir string, a Artifact) error {
+	return Unpack(io.LimitReader(r, a.Size+1), dir, a)
+}
+
 // Apply downloads the signed artifact, stages it, and commits by atomically replacing current.
 func Apply(ctx context.Context, base string, m *Manifest, client *http.Client, restart func(context.Context) error, health func(context.Context) error) error {
 	if m == nil || m.Version == "" || m.Artifact.URL == "" {
@@ -358,7 +363,7 @@ func Apply(ctx context.Context, base string, m *Manifest, client *http.Client, r
 			_ = os.RemoveAll(staging)
 		}
 	}()
-	if err = Unpack(resp.Body, staging, m.Artifact); err != nil {
+	if err = unpackDownloaded(resp.Body, staging, m.Artifact); err != nil {
 		return err
 	}
 	versionDir := filepath.Join(base, m.Version)
@@ -469,12 +474,81 @@ func HasRecoveryState(base string) (bool, error) {
 	}
 	return err == nil, err
 }
-func CurrentVersion(base string) (string, error) {
+
+// Bootstrap migrates legacy binaries into the initial immutable release directory.
+func Bootstrap(base, initial string, binaries map[string]string) error {
+	if !validVersion(initial) || len(binaries) != 3 {
+		return rpcerr.Errf("invalid_argument", "invalid initial update release")
+	}
+	base, err := filepath.Abs(base)
+	if err != nil {
+		return err
+	}
+	if _, err = os.Lstat(filepath.Join(base, "current")); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err = os.MkdirAll(base, 0755); err != nil {
+		return err
+	}
+	dir := filepath.Join(base, initial)
+	contents := make(map[string][]byte, 3)
+	for _, name := range []string{"panel-agent", "panel-web", "novapanelctl"} {
+		src, e := os.ReadFile(binaries[name])
+		if e != nil {
+			return e
+		}
+		contents[name] = src
+	}
+	if entries, e := os.ReadDir(dir); e == nil {
+		if len(entries) != len(contents) {
+			return rpcerr.Errf("conflict", "initial update release already exists")
+		}
+		for _, entry := range entries {
+			want, ok := contents[entry.Name()]
+			if !ok || !entry.Type().IsRegular() {
+				return rpcerr.Errf("conflict", "initial update release already exists")
+			}
+			got, readErr := os.ReadFile(filepath.Join(dir, entry.Name()))
+			if readErr != nil || !bytes.Equal(got, want) {
+				return rpcerr.Errf("conflict", "initial update release already exists")
+			}
+		}
+		return swap(filepath.Join(base, "current"), dir)
+	} else if !os.IsNotExist(e) {
+		return e
+	}
+	tmp, err := os.MkdirTemp(base, ".bootstrap-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	for name, src := range contents {
+		if err = os.WriteFile(filepath.Join(tmp, name), src, 0755); err != nil {
+			return err
+		}
+	}
+	if err = os.Rename(tmp, dir); err != nil {
+		return err
+	}
+	if err = swap(filepath.Join(base, "current"), dir); err != nil {
+		return err
+	}
+	return nil
+}
+
+func CurrentVersion(base string, fallback ...string) (string, error) {
 	base, err := filepath.Abs(base)
 	if err != nil {
 		return "", err
 	}
 	current := filepath.Join(base, "current")
+	if _, e := os.Lstat(current); os.IsNotExist(e) && len(fallback) > 0 && validVersion(fallback[0]) {
+		return fallback[0], nil
+	} else if e != nil {
+		return "", e
+	}
 	resolved, err := filepath.EvalSymlinks(current)
 	if err != nil {
 		return "", err

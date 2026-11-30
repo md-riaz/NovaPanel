@@ -19,7 +19,7 @@ func (s *Server) ExecuteJob(ctx context.Context, j *jobs.Job) error {
 
 func (s *Server) executeJob(ctx context.Context, j *jobs.Job, recovery bool) error {
 	v, ok := s.Registry[j.Verb]
-	if !ok || !v.Slow || v.Exec == nil || v.Module != "" {
+	if !ok || (!v.Slow && j.Verb != "update.check") || v.Slow && v.Exec == nil || v.Module != "" {
 		return Errf("unsupported", "Job verb unavailable")
 	}
 	if j.CreatedBy == "" {
@@ -131,6 +131,14 @@ func (s *Server) executeJob(ctx context.Context, j *jobs.Job, recovery bool) err
 	if j.Effectful != v.Effectful {
 		return Errf("forbidden", "Stored effect class mismatch")
 	}
+	if j.Verb == "update.check" {
+		result, err := v.Run(ctx, s.Agent, args)
+		if err != nil {
+			return err
+		}
+		j.Result, err = json.Marshal(result)
+		return err
+	}
 	if recovery {
 		if v.ValidateRecovery == nil || v.Recover == nil {
 			return Errf("forbidden", "Recovery unavailable")
@@ -190,7 +198,7 @@ func (s *Server) ConfigureJobs() {
 		return err
 	})
 	policies := map[string]jobs.SchedulePolicy{}
-	for _, name := range []string{"reconcile"} {
+	for _, name := range []string{"reconcile", "update.check"} {
 		v, ok := s.Registry[name]
 		if !ok {
 			continue
@@ -206,6 +214,9 @@ func (s *Server) ConfigureJobs() {
 				if e := validator.Validate(); e != nil {
 					return "", e
 				}
+			}
+			if v.ObjectKey == nil {
+				return "system", nil
 			}
 			return v.ObjectKey(args), nil
 		}}
