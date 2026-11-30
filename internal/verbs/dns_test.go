@@ -33,6 +33,31 @@ func TestDNSValidation(t *testing.T) {
 	}
 }
 
+func TestDNSRejectsCallerSuppliedBindings(t *testing.T) {
+	recordID, _ := id.New()
+	zoneID, _ := id.New()
+	integrationID, _ := id.New()
+	a := &agent.Agent{}
+	for _, call := range []func() error{
+		func() error {
+			_, err := dnsCreate(context.Background(), a, &dnsCreateArgs{Zone: "example.com", Type: "A", Name: "www.example.com", Value: "192.0.2.1", ZoneID: zoneID, IntegrationID: integrationID})
+			return err
+		},
+		func() error {
+			_, err := dnsUpdate(context.Background(), a, &dnsUpdateArgs{Zone: "example.com", RecordID: recordID, ZoneID: zoneID, IntegrationID: integrationID})
+			return err
+		},
+		func() error {
+			_, err := dnsDelete(context.Background(), a, &dnsIDArgs{Zone: "example.com", RecordID: recordID, ZoneID: zoneID, IntegrationID: integrationID})
+			return err
+		},
+	} {
+		if err := call(); err == nil {
+			t.Fatal("caller-supplied durable binding accepted")
+		}
+	}
+}
+
 func TestDNSVerifyResolver(t *testing.T) {
 	a := &agent.Agent{ResolveDNS: func(context.Context, string) ([]string, error) { return []string{"192.0.2.4", "2001:db8::1"}, nil }}
 	if _, err := dnsVerify(context.Background(), a, &dnsVerifyArgs{Domain: "Bad.Example"}); err == nil {
@@ -113,8 +138,12 @@ func TestDNSCRUDAndSweep(t *testing.T) {
 		}
 		return fake
 	}}
+	zone, err := s.DNSZoneByName(ctx, "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
 	recordID, _ := id.New()
-	create := dnsCreateArgs{Zone: "example.com", Type: "A", Name: "www.example.com", Value: "192.0.2.1", RecordID: recordID}
+	create := dnsCreateArgs{Zone: "example.com", Type: "A", Name: "www.example.com", Value: "192.0.2.1", RecordID: recordID, ZoneID: zone.ID, IntegrationID: integrationID}
 	raw, _ := json.Marshal(create)
 	j := &jobs.Job{Verb: "dns.record.create", ObjectKey: "zone:example.com", Args: raw}
 	if err = (dnsState{a}).execute(ctx, j); err != nil {
@@ -129,7 +158,7 @@ func TestDNSCRUDAndSweep(t *testing.T) {
 		t.Fatal("empty result")
 	}
 	value := "192.0.2.2"
-	update := dnsUpdateArgs{Zone: "example.com", RecordID: recordID, Value: &value}
+	update := dnsUpdateArgs{Zone: "example.com", RecordID: recordID, Value: &value, ZoneID: zone.ID, IntegrationID: integrationID}
 	raw, _ = json.Marshal(update)
 	j = &jobs.Job{Verb: "dns.record.update", ObjectKey: "zone:example.com", Args: raw}
 	if err = (dnsState{a}).execute(ctx, j); err != nil {
@@ -154,7 +183,7 @@ func TestDNSCRUDAndSweep(t *testing.T) {
 	if len(records) != 1 || records[0].Value != "192.0.2.3" {
 		t.Fatal("sweep did not apply intent")
 	}
-	raw, _ = json.Marshal(dnsIDArgs{Zone: "example.com", RecordID: recordID})
+	raw, _ = json.Marshal(dnsIDArgs{Zone: "example.com", RecordID: recordID, ZoneID: zone.ID, IntegrationID: integrationID})
 	j = &jobs.Job{Verb: "dns.record.delete", ObjectKey: "zone:example.com", Args: raw}
 	if err = (dnsState{a}).execute(ctx, j); err != nil {
 		t.Fatal(err)

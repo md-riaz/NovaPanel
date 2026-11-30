@@ -154,11 +154,22 @@ func TestDeleteIntegrationRequiresManagedDNSRecordsDeleted(t *testing.T) {
 	if err := s.ReserveDNSRecord(ctx, DNSRecord{ObjID: objID, ZoneID: zone.ID, Type: "A", Name: "www.example.com", Value: "192.0.2.1", TTL: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteIntegration(ctx, integrationID); !errors.Is(err, ErrIntegrationHasDNSRecords) {
-		t.Fatalf("delete with managed record: %v", err)
-	}
-	if err := s.MarkDNSRecordDeleting(ctx, objID); err != nil {
-		t.Fatal(err)
+	for _, state := range []struct {
+		phase    string
+		conflict any
+	}{{"reserved", nil}, {"created", nil}, {"created", "ownership conflict"}, {"updating", nil}, {"deleting", nil}} {
+		if _, err := s.db.ExecContext(ctx, `UPDATE dns_records SET phase=?,conflict_error=? WHERE obj_id=?`, state.phase, state.conflict, objID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DeleteIntegration(ctx, integrationID); !errors.Is(err, ErrIntegrationHasDNSRecords) {
+			t.Fatalf("delete with %s managed record: %v", state.phase, err)
+		}
+		if _, err := s.DNSZoneByName(ctx, "example.com"); err != nil {
+			t.Fatalf("failed delete removed zone: %v", err)
+		}
+		if _, err := s.DNSCredential(ctx, integrationID); err != nil {
+			t.Fatalf("failed delete removed token: %v", err)
+		}
 	}
 	if err := s.RemoveDNSRecord(ctx, objID); err != nil {
 		t.Fatal(err)

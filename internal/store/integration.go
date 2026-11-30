@@ -159,20 +159,50 @@ func (s *Store) DeleteIntegration(ctx context.Context, integrationID string) err
 }
 
 func (s *Store) IntegrationZones(ctx context.Context, integrationID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT zone FROM dns_zones WHERE integration_id=? ORDER BY zone`, integrationID)
+	rows, err := s.db.QueryContext(ctx, `SELECT z.zone FROM integrations i LEFT JOIN dns_zones z ON z.integration_id=i.id WHERE i.id=? ORDER BY z.zone`, integrationID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var zones []string
+	found := false
 	for rows.Next() {
-		var zone string
+		found = true
+		var zone sql.NullString
 		if err := rows.Scan(&zone); err != nil {
 			return nil, err
 		}
-		zones = append(zones, zone)
+		if zone.Valid {
+			zones = append(zones, zone.String)
+		}
 	}
-	return zones, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, sql.ErrNoRows
+	}
+	return zones, nil
+}
+
+// CloudflareIntegrationForZones returns the single existing owner, if any.
+func (s *Store) CloudflareIntegrationForZones(ctx context.Context, zones []string) (string, error) {
+	selected := ""
+	for _, zone := range zones {
+		var owner, kind string
+		err := s.db.QueryRowContext(ctx, `SELECT z.integration_id,i.kind FROM dns_zones z JOIN integrations i ON i.id=z.integration_id WHERE z.zone=?`, zone).Scan(&owner, &kind)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if kind != "cloudflare" || (selected != "" && selected != owner) {
+			return "", ErrZoneManaged
+		}
+		selected = owner
+	}
+	return selected, nil
 }
 
 func (s *Store) RotateIntegrationToken(ctx context.Context, integrationID string, zoneNames []string, sealed ACMESealed) error {

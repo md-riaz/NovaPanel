@@ -171,8 +171,8 @@ firewall.revert{pending_id}                             → {}       # MFA; reve
 ## dns (Phase 7)
 ```
 integration.set{kind:'cloudflare', token, zones:[string]} → {integration_id}   # token sealed; MFA
-integration.delete{integration_id} → {}   # MFA; deletes zones/records and sealed token
-integration.rotate{integration_id, token} → {}   # MFA; probe existing zones before re-sealing token
+integration.delete{integration_id} → {}   # MFA; managed record set must be empty; atomically unregisters local zones + sealed token by stable integration ULID, never deletes provider objects
+integration.rotate{integration_id, token} → {}   # MFA; stable integration ULID; lock and probe unchanged existing zones before atomically replacing the sealed token
 dns.record.create{zone, type, name, value, ttl?:int, priority?:int, proxied?:bool} → job → {record_id}
 dns.record.update{zone, record_id, …}                   → job → {}
 dns.record.delete{zone, record_id}                      → job → {}

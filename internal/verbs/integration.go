@@ -65,6 +65,23 @@ func integrationDelete(ctx context.Context, a *agent.Agent, args any) (any, erro
 	if a.Store == nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}
+	globalUnlock, err := dnsNamedLock(ctx, "integration")
+	if err != nil {
+		return nil, rpc.Errf("agent_error", "Integration unavailable")
+	}
+	defer globalUnlock()
+	zones, err := a.Store.IntegrationZones(ctx, v.IntegrationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, rpc.Errf("not_found", "Integration not found")
+	}
+	if err != nil {
+		return nil, rpc.Errf("agent_error", "Integration unavailable")
+	}
+	unlock, err := dnsLockSet(ctx, v.IntegrationID, zones)
+	if err != nil {
+		return nil, rpc.Errf("agent_error", "Integration unavailable")
+	}
+	defer unlock()
 	if err := a.Store.DeleteIntegration(ctx, v.IntegrationID); errors.Is(err, sql.ErrNoRows) {
 		return nil, rpc.Errf("not_found", "Integration not found")
 	} else if errors.Is(err, store.ErrIntegrationHasDNSRecords) {
@@ -83,6 +100,11 @@ func integrationRotate(ctx context.Context, a *agent.Agent, args any) (any, erro
 	if a.Store == nil || a.Secret == nil || a.ProbeDNS == nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}
+	globalUnlock, err := dnsNamedLock(ctx, "integration")
+	if err != nil {
+		return nil, rpc.Errf("agent_error", "Integration unavailable")
+	}
+	defer globalUnlock()
 	zones, err := a.Store.IntegrationZones(ctx, v.IntegrationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, rpc.Errf("not_found", "Integration not found")
@@ -93,6 +115,11 @@ func integrationRotate(ctx context.Context, a *agent.Agent, args any) (any, erro
 	if len(zones) == 0 {
 		return nil, rpc.Errf("not_found", "Integration not found")
 	}
+	unlock, err := dnsLockSet(ctx, v.IntegrationID, zones)
+	if err != nil {
+		return nil, rpc.Errf("agent_error", "Integration unavailable")
+	}
+	defer unlock()
 	zoneIDs, probeErr := a.ProbeDNS(ctx, v.Token, zones)
 	if probeErr != nil || len(zoneIDs) != len(zones) {
 		return nil, rpc.Errf("precondition_failed", "Cloudflare zone access check failed")
@@ -120,15 +147,41 @@ func integrationSet(ctx context.Context, a *agent.Agent, args any) (any, error) 
 	if a.Secret == nil || a.Store == nil || a.ProbeDNS == nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}
-	sealed, err := a.Secret.Seal([]byte(v.Token))
+	integrationID, err := id.New()
 	if err != nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}
+	globalUnlock, err := dnsNamedLock(ctx, "integration")
+	if err != nil {
+		return nil, rpc.Errf("agent_error", "Integration unavailable")
+	}
+	defer globalUnlock()
+	selected, err := a.Store.CloudflareIntegrationForZones(ctx, v.Zones)
+	if errors.Is(err, store.ErrZoneManaged) {
+		return nil, rpc.Errf("conflict", "zone managed by another integration")
+	}
+	if err != nil {
+		return nil, rpc.Errf("agent_error", "Integration unavailable")
+	}
+	lockZones := append([]string(nil), v.Zones...)
+	if selected != "" {
+		integrationID = selected
+		existing, e := a.Store.IntegrationZones(ctx, selected)
+		if e != nil {
+			return nil, rpc.Errf("agent_error", "Integration unavailable")
+		}
+		lockZones = append(lockZones, existing...)
+	}
+	unlock, err := dnsLockSet(ctx, integrationID, lockZones)
+	if err != nil {
+		return nil, rpc.Errf("agent_error", "Integration unavailable")
+	}
+	defer unlock()
 	zoneIDs, err := a.ProbeDNS(ctx, v.Token, v.Zones)
 	if err != nil {
 		return nil, rpc.Errf("precondition_failed", "Cloudflare zone access check failed")
 	}
-	integrationID, err := id.New()
+	sealed, err := a.Secret.Seal([]byte(v.Token))
 	if err != nil {
 		return nil, rpc.Errf("agent_error", "Integration unavailable")
 	}

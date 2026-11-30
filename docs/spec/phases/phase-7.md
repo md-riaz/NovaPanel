@@ -85,6 +85,34 @@ type Record struct {
   the token; it validates scope by a **functional probe within the granted scope** and reports if
   insufficient (attestation ruled on #65: the probe proves the token can do the listed ops, it does not
   read back token metadata).
+
+### Integration lifecycle ruling (#169 / #175)
+
+`integration.delete` remains synchronous, admin+MFA, and local-only. It is an unregister operation,
+not a provider cascade: callers first drive every managed record through the existing replayable,
+`obj_id`-checked `dns.record.delete` lifecycle.
+
+| Dimension | Contract |
+|---|---|
+| Ownership across the boundary | The integration ULID owns only NovaPanel's local zone bindings and sealed token. Provider records remain governed by their own F20 `obj_id` comment; integration deletion never deletes or adopts an external zone/record by name. |
+| Durable identity | `integrations.id` is the stable ULID shared by set, rotate, delete, and captured DNS work. A zone name is never an identity. |
+| Replay / crash | Delete performs no external call and commits the integration row, cascading zone bindings, and the exact `integration:<id>:token` secret in one SQLite transaction. A refusal or transaction failure leaves all three intact; an already-committed replay returns `not_found`. |
+| Rotate / update | Rotation keeps the stable ULID, locks and rechecks the current zone set, functionally probes the replacement token, seals it, then atomically replaces the existing secret. Probe, seal, lock, or transaction failure leaves the old sealed token usable. |
+| Delete | Under the integration and all current zone locks, the transaction counts **all** `dns_records` rows for those zones. `reserved`, `created`, `updating`, `deleting`, conflicted, and any otherwise unresolved row all mean present and return `precondition_failed`, retaining token and bindings. Only an empty set permits the local unregister. |
+| Concurrency | Integration management takes the integration-management lock, then the stable `integration:<id>` lock, then deduplicated `zone:<name>` locks in bytewise order. DNS execution/reconcile takes the captured stable integration lock before its zone lock. Queued create/update/delete persists both `integration_id` and `zone_id`, then revalidates both under those locks; a replacement integration reusing the same zone name fails `precondition_failed` rather than receiving stale work. |
+
+**Implementation guide.** `internal/verbs/integration.go` owns synchronous set/rotate/delete lock
+admission and error mapping; `internal/store/integration.go` performs the empty-set check and atomic
+local mutation. `internal/verbs/dns.go` persists the admitted integration+zone identities in durable
+job args and revalidates them at execution before reserving or contacting the provider. No schema
+change is required.
+
+**Verification gate.** Prove: (1) every managed-row phase and conflict state refuses delete and keeps
+the zone+token; (2) delete waits for in-flight DNS work; (3) a queued create/update/delete cannot run
+against a same-name replacement zone/integration; (4) new binding and delete serialize in the stated
+order; (5) empty delete atomically removes local bindings+token and replay is `not_found`; and (6)
+existing set/rotate sealing, zone-set race refusal, DNS F20 crash replay, and wildcard DNS-01 tests
+remain green.
 - **`dns.verify(domain)`** = a public-resolver lookup that the domain resolves to this host's public
   IP(s) (from config/detection — **OWED:** a `public_ip` config key in F16 is not yet defined; add it there when
   `dns.verify` is built); for a **proxied** record it instead confirms via the provider API

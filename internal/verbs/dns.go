@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,28 +24,34 @@ import (
 )
 
 type dnsCreateArgs struct {
-	Zone     string `json:"zone"`
-	Type     string `json:"type"`
-	Name     string `json:"name"`
-	Value    string `json:"value"`
-	TTL      *int   `json:"ttl,omitempty"`
-	Priority *int   `json:"priority,omitempty"`
-	Proxied  *bool  `json:"proxied,omitempty"`
-	RecordID string `json:"record_id,omitempty"`
+	Zone          string `json:"zone"`
+	Type          string `json:"type"`
+	Name          string `json:"name"`
+	Value         string `json:"value"`
+	TTL           *int   `json:"ttl,omitempty"`
+	Priority      *int   `json:"priority,omitempty"`
+	Proxied       *bool  `json:"proxied,omitempty"`
+	RecordID      string `json:"record_id,omitempty"`
+	ZoneID        string `json:"zone_id,omitempty"`
+	IntegrationID string `json:"integration_id,omitempty"`
 }
 type dnsUpdateArgs struct {
-	Zone     string  `json:"zone"`
-	RecordID string  `json:"record_id"`
-	Type     *string `json:"type,omitempty"`
-	Name     *string `json:"name,omitempty"`
-	Value    *string `json:"value,omitempty"`
-	TTL      *int    `json:"ttl,omitempty"`
-	Priority *int    `json:"priority,omitempty"`
-	Proxied  *bool   `json:"proxied,omitempty"`
+	Zone          string  `json:"zone"`
+	RecordID      string  `json:"record_id"`
+	Type          *string `json:"type,omitempty"`
+	Name          *string `json:"name,omitempty"`
+	Value         *string `json:"value,omitempty"`
+	TTL           *int    `json:"ttl,omitempty"`
+	Priority      *int    `json:"priority,omitempty"`
+	Proxied       *bool   `json:"proxied,omitempty"`
+	ZoneID        string  `json:"zone_id,omitempty"`
+	IntegrationID string  `json:"integration_id,omitempty"`
 }
 type dnsIDArgs struct {
-	Zone     string `json:"zone"`
-	RecordID string `json:"record_id"`
+	Zone          string `json:"zone"`
+	RecordID      string `json:"record_id"`
+	ZoneID        string `json:"zone_id,omitempty"`
+	IntegrationID string `json:"integration_id,omitempty"`
 }
 type dnsZoneArgs struct {
 	Zone string `json:"zone"`
@@ -76,7 +83,9 @@ func (v *dnsIDArgs) Validate() error {
 	}
 	return nil
 }
-func (v *dnsUpdateArgs) Validate() error { return (&dnsIDArgs{v.Zone, v.RecordID}).Validate() }
+func (v *dnsUpdateArgs) Validate() error {
+	return (&dnsIDArgs{Zone: v.Zone, RecordID: v.RecordID}).Validate()
+}
 func (v *dnsCreateArgs) Validate() error {
 	if (&dnsZoneArgs{v.Zone}).Validate() != nil {
 		return rpc.Errf("invalid_argument", "Invalid DNS zone")
@@ -220,24 +229,28 @@ func (d dnsState) zone(ctx context.Context, name string) (store.DNSZone, error) 
 }
 func dnsCreate(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	v := *args.(*dnsCreateArgs)
-	if v.RecordID != "" {
+	if v.RecordID != "" || v.ZoneID != "" || v.IntegrationID != "" {
 		return nil, rpc.Errf("invalid_argument", "Record ID is agent assigned")
 	}
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
-	if _, err := (dnsState{a}).zone(ctx, v.Zone); err != nil {
+	z, err := (dnsState{a}).zone(ctx, v.Zone)
+	if err != nil {
 		return nil, err
 	}
-	var err error
 	v.RecordID, err = id.New()
 	if err != nil {
 		return nil, rpc.Errf("agent_error", "DNS unavailable")
 	}
+	v.ZoneID, v.IntegrationID = z.ID, z.IntegrationID
 	return a.Jobs.Enqueue(ctx, "dns.record.create", &v, "zone:"+v.Zone)
 }
 func dnsUpdate(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	v := args.(*dnsUpdateArgs)
+	if v.ZoneID != "" || v.IntegrationID != "" {
+		return nil, rpc.Errf("invalid_argument", "DNS binding is agent assigned")
+	}
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
@@ -256,10 +269,14 @@ func dnsUpdate(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	if err := validateDNSRecord(v.Zone, r, v.Priority != nil && r.Type != "MX"); err != nil {
 		return nil, err
 	}
+	v.ZoneID, v.IntegrationID = z.ID, z.IntegrationID
 	return a.Jobs.Enqueue(ctx, "dns.record.update", v, "zone:"+v.Zone)
 }
 func dnsDelete(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	v := args.(*dnsIDArgs)
+	if v.ZoneID != "" || v.IntegrationID != "" {
+		return nil, rpc.Errf("invalid_argument", "DNS binding is agent assigned")
+	}
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
@@ -274,6 +291,7 @@ func dnsDelete(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	if r.ZoneID != z.ID {
 		return nil, rpc.Errf("not_found", "DNS record not found")
 	}
+	v.ZoneID, v.IntegrationID = z.ID, z.IntegrationID
 	return a.Jobs.Enqueue(ctx, "dns.record.delete", v, "zone:"+v.Zone)
 }
 func dnsError(err error) error {
@@ -340,10 +358,10 @@ func dnsList(ctx context.Context, a *agent.Agent, args any) (any, error) {
 
 var dnsLocks sync.Map
 
-func dnsLock(ctx context.Context, zone string) (func(), error) {
+func dnsNamedLock(ctx context.Context, key string) (func(), error) {
 	candidate := make(chan struct{}, 1)
 	candidate <- struct{}{}
-	raw, _ := dnsLocks.LoadOrStore(zone, candidate)
+	raw, _ := dnsLocks.LoadOrStore(key, candidate)
 	lock := raw.(chan struct{})
 	select {
 	case <-ctx.Done():
@@ -351,6 +369,38 @@ func dnsLock(ctx context.Context, zone string) (func(), error) {
 	case <-lock:
 		return func() { lock <- struct{}{} }, nil
 	}
+}
+
+func dnsLockSet(ctx context.Context, integrationID string, zones []string) (func(), error) {
+	keys := make([]string, 0, len(zones)+1)
+	if integrationID != "" {
+		keys = append(keys, "integration:"+integrationID)
+	}
+	zoneStart := len(keys)
+	seen := map[string]bool{}
+	for _, zone := range zones {
+		if !seen[zone] {
+			seen[zone] = true
+			keys = append(keys, "zone:"+zone)
+		}
+	}
+	sort.Strings(keys[zoneStart:])
+	releases := make([]func(), 0, len(keys))
+	for _, key := range keys {
+		release, err := dnsNamedLock(ctx, key)
+		if err != nil {
+			for i := len(releases) - 1; i >= 0; i-- {
+				releases[i]()
+			}
+			return nil, err
+		}
+		releases = append(releases, release)
+	}
+	return func() {
+		for i := len(releases) - 1; i >= 0; i-- {
+			releases[i]()
+		}
+	}, nil
 }
 func (d dnsState) provider(ctx context.Context, z store.DNSZone) (dns.Provider, error) {
 	a := d.a
@@ -370,40 +420,40 @@ func (d dnsState) provider(ctx context.Context, z store.DNSZone) (dns.Provider, 
 }
 func (d dnsState) execute(ctx context.Context, j *jobs.Job) error {
 	a := d.a
-	var zone, recordID string
+	var zone, recordID, zoneID, integrationID string
 	switch j.Verb {
 	case "dns.record.create":
 		var v dnsCreateArgs
-		if json.Unmarshal(j.Args, &v) != nil || v.Validate() != nil || !id.Valid(v.RecordID) {
+		if json.Unmarshal(j.Args, &v) != nil || v.Validate() != nil || !id.Valid(v.RecordID) || !id.Valid(v.ZoneID) || !id.Valid(v.IntegrationID) {
 			return rpc.Errf("invalid_argument", "Invalid DNS job")
 		}
-		zone, recordID = v.Zone, v.RecordID
+		zone, recordID, zoneID, integrationID = v.Zone, v.RecordID, v.ZoneID, v.IntegrationID
 	case "dns.record.update":
 		var v dnsUpdateArgs
-		if json.Unmarshal(j.Args, &v) != nil || v.Validate() != nil {
+		if json.Unmarshal(j.Args, &v) != nil || v.Validate() != nil || !id.Valid(v.ZoneID) || !id.Valid(v.IntegrationID) {
 			return rpc.Errf("invalid_argument", "Invalid DNS job")
 		}
-		zone, recordID = v.Zone, v.RecordID
+		zone, recordID, zoneID, integrationID = v.Zone, v.RecordID, v.ZoneID, v.IntegrationID
 	case "dns.record.delete":
 		var v dnsIDArgs
-		if json.Unmarshal(j.Args, &v) != nil || v.Validate() != nil {
+		if json.Unmarshal(j.Args, &v) != nil || v.Validate() != nil || !id.Valid(v.ZoneID) || !id.Valid(v.IntegrationID) {
 			return rpc.Errf("invalid_argument", "Invalid DNS job")
 		}
-		zone, recordID = v.Zone, v.RecordID
+		zone, recordID, zoneID, integrationID = v.Zone, v.RecordID, v.ZoneID, v.IntegrationID
 	default:
 		return rpc.Errf("invalid_argument", "Invalid DNS job")
 	}
 	if j.ObjectKey != "zone:"+zone {
 		return rpc.Errf("precondition_failed", "DNS job binding changed")
 	}
-	unlock, err := dnsLock(ctx, zone)
+	unlock, err := dnsLockSet(ctx, integrationID, []string{zone})
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	z, err := (dnsState{a}).zone(ctx, zone)
-	if err != nil {
-		return err
+	z, err := a.Store.DNSZoneByID(ctx, zoneID)
+	if err != nil || z.Zone != zone || z.IntegrationID != integrationID {
+		return rpc.Errf("precondition_failed", "DNS job binding changed")
 	}
 	r, err := a.Store.DNSRecord(ctx, recordID)
 	if j.Verb == "dns.record.create" && errors.Is(err, sql.ErrNoRows) {
@@ -495,7 +545,7 @@ func reconcileDNS(ctx context.Context, a *agent.Agent) error {
 			result = errors.Join(result, err)
 			continue
 		}
-		unlock, err := dnsLock(ctx, z.Zone)
+		unlock, err := dnsLockSet(ctx, z.IntegrationID, []string{z.Zone})
 		if err != nil {
 			return err
 		}
