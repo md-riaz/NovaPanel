@@ -18,7 +18,9 @@ Phases 1–4 (jobs, sites, DB). Reads: `00-foundations.md` F6, F7, F10, F11, F12
     input atomically before `restic init`. The only proof that a location is managed is this reservation plus
     successful `restic init` or reopening that location with the exact generated password. Location/name
     matches alone never adopt an existing repository. On replay, the same job and ULID re-open the same
-    sealed input, password, and backend credentials; failed init remains retryable with those exact bytes.
+    sealed input, password, and backend credentials. Automatic retry of an interrupted attempt reuses those
+    exact bytes; once the create job is terminally failed it stays failed and retained, with no public retry
+    endpoint.
     The F19 claim is published once from that durable password before the create job can become `done`.
     `repo.list` derives `pending`/`ready`/`failed` from the matching create job; absent/legacy job evidence
     is `failed` (unproven). Only `ready` repos may be used by backup verbs. A terminal failure retains the
@@ -30,7 +32,9 @@ Phases 1–4 (jobs, sites, DB). Reads: `00-foundations.md` F6, F7, F10, F11, F12
     **Lifecycle matrix:** ownership is proven by exact-password authentication, identity is the repo ULID,
     crashes replay the same sealed job input, rotate is N/A (no verb), delete unregisters by ID only, and
     create/delete lock the same repo ID. No readiness column or migration is needed because jobs are the
-    durable status source; legacy rows without matching job evidence fail closed. `backup.create/list/restore/verify` then
+    durable status source; the matching create job evidence must not be pruned while its repo exists. The
+    current code has no general job-pruning mechanism, so no pruning machinery is introduced. Legacy rows
+    without matching job evidence fail closed. `backup.create/list/restore/verify` then
    reference a `repo_id`: per-site path backup
    + per-DB **failure-aware stream** backup; all restic secrets go via env/`*_FILE` written to a
    root-`0600` tmp and removed after, never argv. Recurring backups/verify/retention are driven by the
