@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -44,5 +46,27 @@ func TestProviderCRUD(t *testing.T) {
 	}
 	if err := p.Delete(ctx, "example.com", record); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestProviderVerify(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/client/v4/zones/zone123/dns_records" {
+			t.Errorf("path: %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"success":true,"result":[{"type":"A","name":"www.example.com","content":"192.0.2.1","proxied":true}]}`)
+	}))
+	defer server.Close()
+	base, _ := url.Parse(server.URL)
+	p := New("token", map[string]string{"example.com": "zone123"})
+	p.client = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		copy := r.Clone(r.Context())
+		copy.URL.Scheme, copy.URL.Host = base.Scheme, base.Host
+		return http.DefaultTransport.RoundTrip(copy)
+	})}
+	got, err := p.Verify(context.Background(), "www.example.com")
+	if err != nil || !got {
+		t.Fatalf("verify: %v %v", got, err)
 	}
 }

@@ -9,12 +9,12 @@ import (
 
 func TestLoadPrecedence(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "agent.toml")
-	if e := os.WriteFile(p, []byte("socket_path = '/file.sock'\nssh_port = 2222\nweb_user = 'root'\n"), 0600); e != nil {
+	if e := os.WriteFile(p, []byte("socket_path = '/file.sock'\nssh_port = 2222\nweb_user = 'root'\npublic_ip = '192.0.2.1'\n"), 0600); e != nil {
 		t.Fatal(e)
 	}
 	t.Setenv("NOVAPANEL_SOCKET_PATH", "/env.sock")
 	c, e := Load(p, map[string]string{"socket_path": "/flag.sock"})
-	if e != nil || c.SocketPath != "/flag.sock" || c.SSHPort != 2222 || c.IdleSec != 600 {
+	if e != nil || c.SocketPath != "/flag.sock" || c.SSHPort != 2222 || c.IdleSec != 600 || c.PublicIP != "192.0.2.1" {
 		t.Fatalf("%+v %v", c, e)
 	}
 	c, e = Load(p, nil)

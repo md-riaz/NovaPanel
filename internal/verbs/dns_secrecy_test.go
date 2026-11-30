@@ -67,6 +67,8 @@ func TestDNSSecretMatrix(t *testing.T) {
 	a.DNSProvider = func(string, map[string]string) dns.Provider {
 		return dnsFailureProvider{Provider: fake, fail: &fail, message: token}
 	}
+	a.Cfg.PublicIP = "192.0.2.1"
+	a.ResolveDNS = func(context.Context, string) ([]string, error) { return []string{"192.0.2.1"}, nil }
 	server := rpc.NewServer(a)
 	server.ConfigureJobs()
 	var output bytes.Buffer
@@ -99,6 +101,14 @@ func TestDNSSecretMatrix(t *testing.T) {
 		if reply.Code != "forbidden" {
 			t.Fatalf("purge authorization: %+v", reply)
 		}
+	}
+	verified := call("dns.verify", map[string]string{"domain": "example.com"})
+	if !verified.OK || strings.Contains(verified.Error, token) {
+		t.Fatalf("verify leaked or failed: %+v", verified)
+	}
+	denied := server.Dispatch(rpc.WithCaller(ctx, rpc.Caller{Kind: "user", Role: "read_only", Session: "reader"}), rpc.Request{Verb: "dns.verify", Args: json.RawMessage(`{"domain":"example.com"}`)})
+	if denied.OK || denied.Code != "forbidden" {
+		t.Fatalf("dns.verify authorization: %+v", denied)
 	}
 	worker, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)

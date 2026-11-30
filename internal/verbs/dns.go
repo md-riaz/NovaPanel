@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
 	"sync"
@@ -59,6 +60,20 @@ func (v *dnsPurgeArgs) Validate() error {
 
 type dnsZoneArgs struct {
 	Zone string `json:"zone"`
+}
+type dnsVerifyArgs struct {
+	Domain string `json:"domain"`
+}
+type dnsVerifyReply struct {
+	PointsHere bool   `json:"points_here"`
+	Method     string `json:"method"`
+}
+
+func (v *dnsVerifyArgs) Validate() error {
+	if v.Domain != strings.ToLower(v.Domain) || (&validate.V{}).Hostname(v.Domain) != nil {
+		return rpc.Errf("invalid_argument", "Invalid DNS domain")
+	}
+	return nil
 }
 
 func (v *dnsZoneArgs) Validate() error {
@@ -141,6 +156,60 @@ func init() {
 	rpc.Register(rpc.Verb{Name: "dns.record.update", MinRole: rpc.Admin, Scope: "dns:write", Slow: true, Effectful: true, NewArgs: func() any { return &dnsUpdateArgs{} }, ObjectKey: func(v any) string { return "zone:" + v.(*dnsUpdateArgs).Zone }, Run: dnsUpdate, Exec: func(ctx context.Context, a *agent.Agent, j *jobs.Job) error { return (dnsState{a}).execute(ctx, j) }})
 	rpc.Register(rpc.Verb{Name: "dns.record.delete", MinRole: rpc.Admin, Scope: "dns:write", Slow: true, Effectful: true, NewArgs: func() any { return &dnsIDArgs{} }, ObjectKey: func(v any) string { return "zone:" + v.(*dnsIDArgs).Zone }, Run: dnsDelete, Exec: func(ctx context.Context, a *agent.Agent, j *jobs.Job) error { return (dnsState{a}).execute(ctx, j) }})
 	rpc.Register(rpc.Verb{Name: "dns.record.list", MinRole: rpc.ReadOnly, ReadOnly: true, Scope: "dns:read", NewArgs: func() any { return &dnsZoneArgs{} }, Run: dnsList})
+	rpc.Register(rpc.Verb{Name: "dns.verify", MinRole: rpc.Admin, Scope: "dns:read", NewArgs: func() any { return &dnsVerifyArgs{} }, Run: dnsVerify})
+}
+
+func dnsVerify(ctx context.Context, a *agent.Agent, args any) (any, error) {
+	v := args.(*dnsVerifyArgs)
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	if a.Store != nil {
+		labels := strings.Split(v.Domain, ".")
+		for i := 0; i < len(labels)-1; i++ {
+			z, err := a.Store.DNSZoneByName(ctx, strings.Join(labels[i:], "."))
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, rpc.Errf("agent_error", "DNS unavailable")
+			}
+			p, err := (dnsState{a}).provider(ctx, z)
+			if err != nil {
+				return nil, rpc.Errf("agent_error", "DNS unavailable")
+			}
+			points, err := p.Verify(ctx, v.Domain)
+			if err != nil {
+				return nil, rpc.Errf("agent_error", "DNS verification unavailable")
+			}
+			if points {
+				return dnsVerifyReply{true, "provider"}, nil
+			}
+			break // the longest configured zone is authoritative for this domain
+		}
+	}
+	if a.Cfg.PublicIP == "" {
+		return nil, rpc.Errf("precondition_failed", "Public IP is not configured")
+	}
+	if net.ParseIP(a.Cfg.PublicIP) == nil {
+		return nil, rpc.Errf("precondition_failed", "Public IP is invalid")
+	}
+	if a.ResolveDNS == nil {
+		return nil, rpc.Errf("agent_error", "DNS verification unavailable")
+	}
+	ips, err := a.ResolveDNS(ctx, v.Domain)
+	if err != nil {
+		return nil, rpc.Errf("agent_error", "DNS verification unavailable")
+	}
+	points := false
+	publicIP := net.ParseIP(a.Cfg.PublicIP)
+	for _, ip := range ips {
+		if net.ParseIP(ip) != nil && publicIP.Equal(net.ParseIP(ip)) {
+			points = true
+			break
+		}
+	}
+	return dnsVerifyReply{points, "resolver"}, nil
 }
 
 type dnsState struct{ a *agent.Agent }

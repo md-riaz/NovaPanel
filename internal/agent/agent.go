@@ -3,6 +3,7 @@ package agent
 
 import (
 	"context"
+	"net"
 	"novapanel/internal/audit"
 	"novapanel/internal/auth"
 	"novapanel/internal/config"
@@ -40,6 +41,7 @@ func (realClock) Now() int64 { return time.Now().UnixMilli() }
 
 type Agent struct {
 	ProbeDNS             func(context.Context, string, []string) (map[string]string, error)
+	ResolveDNS           func(context.Context, string) ([]string, error)
 	DNSProvider          func(string, map[string]string) dns.Provider
 	UploadsMu            sync.Mutex
 	mutationsBlocked     atomic.Bool
@@ -82,7 +84,8 @@ func (a *Agent) TLSBlocksMutation(ctx context.Context) (bool, error) {
 
 func NewWithDependencies(cfg config.Config, runner exec.Runner, v *validate.V) *Agent {
 	c := realClock{}
-	a := &Agent{Cfg: cfg, Exec: runner, Validate: v, Clock: c, Started: c.Now(), ProbeDNS: cloudflare.Probe, DNSProvider: func(token string, zones map[string]string) dns.Provider { return cloudflare.New(token, zones) },
+	a := &Agent{Cfg: cfg, Exec: runner, Validate: v, Clock: c, Started: c.Now(), ProbeDNS: cloudflare.Probe, ResolveDNS: resolvePublicDNS,
+		DNSProvider: func(token string, zones map[string]string) dns.Provider { return cloudflare.New(token, zones) },
 		ProvisionSite: func(ctx context.Context, name, siteID string) error {
 			return platform.EnsureSite(ctx, runner, cfg.SitesRoot, cfg.ACMEWebroot, cfg.LogDir, name, siteID)
 		},
@@ -113,6 +116,31 @@ func NewWithDependencies(cfg config.Config, runner exec.Runner, v *validate.V) *
 		return nil
 	}
 	return a
+}
+
+const publicDNSResolver = "1.1.1.1:53"
+
+func resolvePublicDNS(ctx context.Context, domain string) ([]string, error) {
+	return resolveDNSWith(ctx, domain, func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return publicDNSDial((&net.Dialer{}).DialContext, ctx, network)
+	})
+}
+
+func publicDNSDial(dial func(context.Context, string, string) (net.Conn, error), ctx context.Context, network string) (net.Conn, error) {
+	return dial(ctx, network, publicDNSResolver)
+}
+
+func resolveDNSWith(ctx context.Context, domain string, dial func(context.Context, string, string) (net.Conn, error)) ([]string, error) {
+	resolver := &net.Resolver{PreferGo: true, Dial: dial}
+	ips, err := resolver.LookupIPAddr(ctx, domain)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		out = append(out, ip.IP.String())
+	}
+	return out, nil
 }
 func (a *Agent) Now() int64 {
 	if a.Clock != nil {
