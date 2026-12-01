@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"novapanel/internal/id"
+	"path/filepath"
+	"strings"
 )
 
 type Repo struct {
@@ -95,6 +97,16 @@ func (s *Store) RepoSecrets(ctx context.Context, id string) (RepoSecrets, error)
 		}
 	}
 	return out, nil
+}
+
+// Snapshot writes a transactionally consistent standalone database copy.
+func (s *Store) Snapshot(ctx context.Context, destination string) error {
+	destination = filepath.Clean(destination)
+	if destination == "." || strings.ContainsRune(destination, '\x00') {
+		return errors.New("invalid snapshot destination")
+	}
+	_, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, destination)
+	return err
 }
 func (s *Store) DeleteRepo(ctx context.Context, id string) error {
 	return s.Tx(ctx, func(tx *sql.Tx) error {

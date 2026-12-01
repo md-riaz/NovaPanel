@@ -88,7 +88,7 @@ though its `Role` is higher — so `firewall.status` (Role A, R/O ✓) is callab
 | `reconcile` | | O | | — | ✓ | ✓ | | `system` (+ per-candidate `site:`/`osuser:`/`db:`/`dbuser:` acquired at execution, fixed order) |
 | `update.check` | | A | ✓ | system:read | | | | |
 | `update.apply` | | O | | — | ✓ | ✓ | ✓ | `system` (D2 signed) |
-| `panel.backup_config` | | O | | — | ✓ | ✓ | | self-backup (B-D11/B20) |
+| `panel.backup_config` | | O | | — | ✓ | ✓ | | primary `panel`, then `repo:<repo_id>`; self-backup (B-D11/B20) |
 | `module.install`/`enable`/`disable` | | O | | — | ✓ | | ✓ | `module:<name>` |
 | `module.status` / `module.list` | | RO | ✓ | system:read | | | | |
 | `audit.tail` | | A | ✓ | system:read | | | | |
@@ -100,7 +100,7 @@ though its `Role` is higher — so `firewall.status` (Role A, R/O ✓) is callab
 | `user.create`/`update`/`delete`/`set_password` | | O | | — | | | ✓ | first owner via local ctl |
 | `user.list` | | A | ✓ | — | | | | |
 | `repo.create` | | A | | backups:write | ✓ | | ✓ | `repo:<repo_id>`; runs `restic init`; password via claim |
-| `repo.delete` | | A | | backups:write | | | ✓ | `repo:<repo_id>`; synchronous local unregister; exact acknowledgement required for recovery-dependent interrupted restores |
+| `repo.delete` | | A | | backups:write | | | ✓ | `repo:<repo_id>`; refuses unresolved backup/panel recovery; otherwise exact acknowledgement required for recovery-dependent interrupted restores |
 | `repo.list` | | RO | ✓ | backups:read | | | | |
 | `schedule.list`/`set`/`enable`/`disable` | | A | list:✓ | system:read/write | | | | drives F18 |
 | `ols.status` | | A | ✓ | system:read | | | | module (Phase 9, private per-site backend) |

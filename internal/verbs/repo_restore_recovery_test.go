@@ -113,6 +113,24 @@ func TestRestoreAcknowledgementCannotOverridePrimaryRecovery(t *testing.T) {
 	}
 }
 
+func TestRestoreAcknowledgementCannotOverridePanelRecovery(t *testing.T) {
+	ctx, s, a := restoreDeleteFixture(t)
+	const restoreJobID = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+	addRestoreRecoveryJob(t, ctx, s, restoreJobID, "failed", "interrupted", restoreDeleteRepoID)
+	args, err := json.Marshal(map[string]string{"repo_id": restoreDeleteRepoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.CreateJob(ctx, store.Job{ID: "01ARZ3NDEKTSV4RRFFQ69G5FAX", Verb: "panel.backup_config", Args: args, ObjectKey: "panel", State: "failed", Code: "interrupted"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = repoDelete(ctx, a, &repoDeleteArgs{RepoID: restoreDeleteRepoID, AckInterruptedRestoreJobs: []string{restoreJobID}})
+	requireRestoreDeleteRefusal(t, err)
+	if _, err = s.RepoByID(ctx, restoreDeleteRepoID); err != nil {
+		t.Fatalf("repo was removed: %v", err)
+	}
+}
+
 func TestRepoDeleteRefusesAmbiguousInterruptedRestoreBinding(t *testing.T) {
 	ctx, s, a := restoreDeleteFixture(t)
 	if err := s.CreateJob(ctx, store.Job{ID: "01ARZ3NDEKTSV4RRFFQ69G5FAW", Verb: "backup.restore", Args: json.RawMessage(`{}`), ObjectKey: "db:01ARZ3NDEKTSV4RRFFQ69G5FAZ", State: "failed", Code: "interrupted"}); err != nil {

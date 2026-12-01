@@ -317,3 +317,67 @@ func TestInitExitCodes(t *testing.T) {
 		})
 	}
 }
+
+type backupRunner struct {
+	args             []string
+	opts             exec.RunOpts
+	snapshotResponse []byte
+	snapshotCode     int
+	snapshotErr      error
+}
+
+func (f *backupRunner) Run(_ context.Context, _ string, args []string, o exec.RunOpts) ([]byte, []byte, int, error) {
+	f.args, f.opts = append([]string(nil), args...), o
+	for _, arg := range args {
+		if arg == "snapshots" {
+			if f.snapshotCode != 0 || f.snapshotErr != nil {
+				return nil, nil, f.snapshotCode, f.snapshotErr
+			}
+			if f.snapshotResponse != nil {
+				return f.snapshotResponse, nil, 0, nil
+			}
+			return []byte(`[{"id":"abc123"}]`), nil, 0, nil
+		}
+	}
+	return []byte(`{"message_type":"summary","snapshot_id":"abc123"}`), nil, 0, nil
+}
+
+func TestSnapshotsByTag(t *testing.T) {
+	f := &backupRunner{}
+	c := New(f)
+	c.TempDir = t.TempDir()
+	id, err := c.SnapshotsByTag(context.Background(), Repo{Kind: "local", Location: "/repo"}, "repo-password", Credentials{}, "panel-backup-job:job-1")
+	if err != nil || id != "abc123" {
+		t.Fatalf("snapshot=%q err=%v", id, err)
+	}
+	if joined := strings.Join(f.args, " "); !strings.Contains(joined, "snapshots --json --tag panel-backup-job:job-1") {
+		t.Fatalf("unexpected arguments: %v", f.args)
+	}
+	empty := &backupRunner{snapshotResponse: []byte(`[]`)}
+	id, err = New(empty).SnapshotsByTag(context.Background(), Repo{Kind: "local", Location: "/repo"}, "repo-password", Credentials{}, "panel-backup-job:job-1")
+	if err != nil || id != "" {
+		t.Fatalf("empty snapshot=%q err=%v", id, err)
+	}
+	failed := &backupRunner{snapshotCode: 3, snapshotErr: errors.New("provider unavailable")}
+	if _, err = New(failed).SnapshotsByTag(context.Background(), Repo{Kind: "local", Location: "/repo"}, "repo-password", Credentials{}, "panel-backup-job:job-1"); err == nil {
+		t.Fatal("provider error reported as an empty result")
+	}
+}
+
+func TestBackupUsesPasswordFileAndReturnsSnapshot(t *testing.T) {
+	f := &backupRunner{}
+	c := New(f)
+	c.TempDir = t.TempDir()
+	id, err := c.Backup(context.Background(), Repo{Kind: "local", Location: "/repo"}, "repo-password", Credentials{}, "/tmp/stage")
+	if err != nil || id != "abc123" {
+		t.Fatalf("snapshot=%q err=%v", id, err)
+	}
+	for _, arg := range f.args {
+		if arg == "repo-password" {
+			t.Fatal("password passed on argv")
+		}
+	}
+	if envValue(f.opts.Env, "RESTIC_PASSWORD_FILE") == "" {
+		t.Fatal("password file env missing")
+	}
+}

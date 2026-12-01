@@ -225,6 +225,34 @@ func (c *Client) runRetry(ctx context.Context, repo Repo, password string, creds
 	return c.run(ctx, repo, password, creds, args, stdin)
 }
 
+// Backup adds a directory to an existing repository and returns the snapshot ID.
+func (c *Client) Backup(ctx context.Context, repo Repo, password string, creds Credentials, source string) (string, error) {
+	return c.BackupTagged(ctx, repo, password, creds, source, "")
+}
+
+func (c *Client) BackupTagged(ctx context.Context, repo Repo, password string, creds Credentials, source, tag string) (string, error) {
+	args := []string{"backup", "--json"}
+	if tag != "" {
+		args = append(args, "--tag", tag)
+	}
+	args = append(args, source)
+	out, err := c.runRetry(ctx, repo, password, creds, args, nil)
+	if err != nil {
+		return "", err
+	}
+	id, _, err := backupSummary(out)
+	return id, err
+}
+
+// SnapshotsByTag returns the newest matching snapshot ID, if any.
+func (c *Client) SnapshotsByTag(ctx context.Context, repo Repo, password string, creds Credentials, tag string) (string, error) {
+	snapshots, err := c.Snapshots(ctx, repo, password, creds, tag)
+	if err != nil || len(snapshots) == 0 {
+		return "", err
+	}
+	return snapshots[len(snapshots)-1].ID, nil
+}
+
 // Restore extracts a snapshot beneath targetDir, optionally restricting paths.
 func (c *Client) Restore(ctx context.Context, repo Repo, password string, creds Credentials, snapshotID, targetDir string, include []string) error {
 	if snapshotID == "" || !filepath.IsAbs(targetDir) || strings.ContainsAny(snapshotID+targetDir, "\x00\r\n") {

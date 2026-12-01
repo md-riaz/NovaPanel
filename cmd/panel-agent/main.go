@@ -144,6 +144,10 @@ func serve(ctx context.Context, a *agent.Agent) (err error) {
 		fmt.Fprintf(os.Stderr, "startup firewall recovery failed, retrying in %s: %v\n", wait, ferr)
 	})
 	defer stopFirewallRecovery()
+	stopPanelBackupRecovery := verbs.StartPanelBackupRecovery(ctx, a, func(err error, wait time.Duration) {
+		fmt.Fprintf(os.Stderr, "panel backup recovery failed, retrying in %s: %v\n", wait, err)
+	})
+	defer stopPanelBackupRecovery()
 	// The sweep retries a revert whose timer-run attempts were exhausted while the daemon keeps running.
 	stopFirewallSweep := verbs.StartFirewallSweep(ctx, a, func(ferr error, wait time.Duration) {
 		fmt.Fprintf(os.Stderr, "firewall recovery sweep failed, next attempt in %s: %v\n", wait, ferr)

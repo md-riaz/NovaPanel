@@ -34,6 +34,13 @@ func (s *Store) HasUnresolvedBackup(ctx context.Context, repoID string) (bool, e
 	return unresolved, err
 }
 
+// HasUnresolvedPanelBackup reports interrupted self-backups that still need repo credentials.
+func (s *Store) HasUnresolvedPanelBackup(ctx context.Context, repoID string) (bool, error) {
+	var unresolved bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE verb='panel.backup_config' AND object_key='panel' AND state='failed' AND code='interrupted' AND json_valid(args_json) AND json_extract(args_json,'$.repo_id')=?)`, repoID).Scan(&unresolved)
+	return unresolved, err
+}
+
 func (s *Store) Backups(ctx context.Context, repoID, targetRef string) ([]Backup, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,repo_id,coalesce(snapshot_id,''),target_kind,target_ref,state,coalesce(bytes,0),created FROM backups WHERE state='complete' AND (?='' OR repo_id=?) AND (?='' OR target_ref=?) ORDER BY created DESC,id`, repoID, repoID, targetRef, targetRef)
 	if err != nil {

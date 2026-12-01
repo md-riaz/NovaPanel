@@ -25,6 +25,8 @@ type resticTestRunner struct {
 	password, access, secret string
 	mode                     os.FileMode
 	initCode, verifyCode     int
+	bundlePath               string
+	bundleErr                error
 }
 
 func (r *resticTestRunner) Run(_ context.Context, _ string, args []string, o exec.RunOpts) ([]byte, []byte, int, error) {
@@ -53,10 +55,52 @@ func (r *resticTestRunner) Run(_ context.Context, _ string, args []string, o exe
 		}
 		return nil, nil, 0, nil
 	}
+	for _, arg := range args {
+		if arg == "backup" {
+			r.bundlePath = args[len(args)-1]
+			r.bundleErr = inspectSelfBackup(r.bundlePath, r.password)
+			return []byte(`{"message_type":"summary","snapshot_id":"snapshot-123"}`), nil, 0, nil
+		}
+		if arg == "snapshots" {
+			return []byte(`[{"id":"snapshot-recovered"}]`), nil, 0, nil
+		}
+	}
 	if r.calls > 1 {
 		return nil, []byte("repository already initialized"), max(r.initCode, 1), errors.New("exit")
 	}
 	return nil, nil, 0, nil
+}
+
+func inspectSelfBackup(root, password string) error {
+	st, err := os.Stat(root)
+	if err != nil {
+		return err
+	}
+	if st.Mode().Perm() != 0700 {
+		return errors.New("staging directory not mode 0700")
+	}
+	for _, p := range []string{"panel.db", "agent.toml", "seal.key", "acme/acme:account:staging.json"} {
+		st, err := os.Stat(filepath.Join(root, p))
+		if err != nil {
+			return err
+		}
+		if st.Mode().Perm() != 0600 {
+			return errors.New("staged file not mode 0600: " + p)
+		}
+	}
+	return filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(b), password) {
+			return errors.New("repo password present in bundle")
+		}
+		return nil
+	})
 }
 
 func TestRepoCreateListDeleteAndClaim(t *testing.T) {
@@ -250,7 +294,19 @@ func TestRepoCreateListDeleteAndClaim(t *testing.T) {
 	}
 	queuedRepo := queuedCreate.Data.(jobs.EnqueueResult)
 	reservationID := strings.TrimPrefix(queuedRepo.Job.ObjectKey, "repo:")
+	panelRecovery := store.Job{ID: "panel-recovery", Verb: "panel.backup_config", ObjectKey: "panel", Effectful: true, Args: json.RawMessage(`{"repo_id":"` + reservationID + `"}`), State: "failed", Code: "interrupted"}
+	if e = s.CreateJob(ctx, panelRecovery); e != nil {
+		t.Fatal(e)
+	}
 	queuedDelete := server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.delete", Args: json.RawMessage(`{"repo_id":"` + reservationID + `"}`)})
+	if queuedDelete.Code != "precondition_failed" {
+		t.Fatalf("delete ignored panel recovery: %+v", queuedDelete)
+	}
+	panelRecovery.State, panelRecovery.Code = "done", ""
+	if e = s.UpdateJob(ctx, panelRecovery); e != nil {
+		t.Fatal(e)
+	}
+	queuedDelete = server.Dispatch(rpc.WithCaller(ctx, caller), rpc.Request{Verb: "repo.delete", Args: json.RawMessage(`{"repo_id":"` + reservationID + `"}`)})
 	if !queuedDelete.OK {
 		t.Fatalf("delete queued repo: %+v", queuedDelete)
 	}

@@ -33,6 +33,11 @@ func (q *Queue) LockSite(ctx context.Context, siteID string) (func(), error) {
 	return q.locks.lockContext(ctx, "site:"+siteID)
 }
 
+// LockPanel serializes panel-wide configuration mutations and recovery.
+func (q *Queue) LockPanel(ctx context.Context) (func(), error) {
+	return q.locks.lockContext(ctx, "panel")
+}
+
 // LockRepo serializes repository creation and deletion by durable repo ID.
 func (q *Queue) LockRepo(ctx context.Context, repoID string) (func(), error) {
 	if !id.Valid(repoID) {

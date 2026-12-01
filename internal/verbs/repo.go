@@ -225,6 +225,13 @@ func repoDelete(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	if unresolved {
 		return nil, rpc.Errf("precondition_failed", "Backup recovery is still pending")
 	}
+	unresolved, e = a.Store.HasUnresolvedPanelBackup(ctx, v.RepoID)
+	if e != nil {
+		return nil, e
+	}
+	if unresolved {
+		return nil, rpc.Errf("precondition_failed", "Panel backup recovery is still pending")
+	}
 	interrupted, running, ambiguous, e := a.Store.RestoreRepoRecovery(ctx, v.RepoID)
 	if e != nil {
 		return nil, e

@@ -198,10 +198,11 @@ for an operator to complete — it does not auto-reswap.
 
 **Self-backup chicken-and-egg (resolves B20).** `panel.backup_config` backs up **`panel.db` +
 `/etc/novapanel/agent.toml` + `seal.key` + the ACME account key** to a **dedicated panel repo**. The
-circularity (DB holds sealed repo creds; `seal.key` unseals them) is broken by: the panel repo's
-password is generated and **shown once to the operator at setup, stored out-of-band** (never inside
-any restic repo). Restore order: install binary → restore agent.toml + **seal.key** → restic-restore
-the panel repo using the out-of-band password → restore panel.db → ACME keys → per-site data.
+ circularity (DB holds sealed repo creds; `seal.key` unseals them) is broken by: the panel repo's
+ password is generated and **shown once to the operator at setup, stored out-of-band** (never inside
+ any restic repo). Restore order: install binary → restore `agent.toml` + **seal.key** → restore the
+ panel Restic repository using its out-of-band password → restore `panel.db` → restore ACME account
+ keys → restore site data and databases → restore firewall state → restore cron jobs and timers.
 - **Panel repo setup (decided).** The dedicated panel repo is created via **`repo.create{role:'panel'}`**
   (03) — **exactly one** panel repo allowed (`conflict` if one exists); `repo.list` exposes `role`
   (02 `repos.role`). Its generated password rides the show-once claim **and** must be stored out-of-band
@@ -209,6 +210,17 @@ the panel repo using the out-of-band password → restore panel.db → ACME keys
 - **Consistent `panel.db` snapshot (decided).** The self-backup takes a **SQLite online-backup /
   `VACUUM INTO` snapshot** of `panel.db` (WAL-consistent), **never a raw main-file copy** (which omits
   uncheckpointed WAL contents), then backs up that snapshot file.
+- **Panel-repo readiness and custody (decided).** Admission, effect execution, and interrupted-job
+  recovery all require the referenced repo ULID to be durably `ready` and still have `role:'panel'`.
+  The job keeps primary key `panel`; execution and recovery additionally hold `repo:<repo_id>` in the
+  fixed order **panel, then repo**, sharing the repo lifecycle lock. Under both locks they revalidate the
+  exact interrupted job/binding plus repo identity, readiness, and role before reading sealed credentials,
+  and retain both locks through the job's durable terminal/recovered disposition. Recovery scans all job
+  pages: an authoritative successful tag query with no matching snapshot records terminal `failed` /
+  `not_found` with sanitized detail, while provider/query errors retain `interrupted`. `repo.delete` must
+  refuse while an unresolved `panel.backup_config` recovery still depends on that repo's credentials; the
+  deletion-side query is coordinated with the repository delete implementation rather than weakening this
+  custody rule.
 
 **D2 update protocol (folded in so this phase stands alone).** `update.check` fetches a channel
 **`manifest.json` + `manifest.json.sig`**; the agent **verifies the ed25519 signature with a public

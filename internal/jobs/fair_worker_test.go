@@ -2,10 +2,57 @@ package jobs
 
 import (
 	"context"
+	"novapanel/internal/id"
 	"novapanel/internal/store"
 	"testing"
 	"time"
 )
+
+func TestPanelBackupHoldsPanelThenRepoThroughExecution(t *testing.T) {
+	q, s, _, ctx := fixture(t)
+	repoID, err := id.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := q.Enqueue(ctx, "panel.backup_config", map[string]string{"repo_id": repoID}, "panel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := q.LockRepo(ctx, repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worked, err := q.executeEligible(ctx, r.Job)
+	if err != nil || worked {
+		t.Fatalf("contended repo worked=%v err=%v", worked, err)
+	}
+	block()
+	q.SetRunner(func(ctx context.Context, _ *Job) error {
+		unlock, err := q.LockRepo(ctx, repoID)
+		if err != nil {
+			return err
+		}
+		unlock()
+		if release, ok := q.locks.tryLock("repo:" + repoID); ok {
+			release()
+			t.Error("repo lock released during panel backup execution")
+		}
+		return nil
+	})
+	worked, err = q.executeEligible(ctx, r.Job)
+	if err != nil || !worked {
+		t.Fatalf("worked=%v err=%v", worked, err)
+	}
+	job, err := s.GetJob(ctx, r.Job.ID)
+	if err != nil || job.State != "done" {
+		t.Fatalf("durable disposition: state=%s err=%v", job.State, err)
+	}
+	if release, ok := q.locks.tryLock("repo:" + repoID); !ok {
+		t.Fatal("repo lock retained after durable disposition")
+	} else {
+		release()
+	}
+}
 
 func TestFairWorkerSkipsRetryAndContendedSecondary(t *testing.T) {
 	q, _, _, ctx := fixture(t)

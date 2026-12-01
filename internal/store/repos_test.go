@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -79,5 +81,44 @@ func TestRepoReadinessTracksCreateJobAndFailsClosedForLegacy(t *testing.T) {
 	}
 	if r, err := s.RepoByID(ctx, "repo2"); err != nil || r.Status != "failed" {
 		t.Fatalf("legacy repo did not fail closed: %+v %v", r, err)
+	}
+}
+
+func TestSnapshotVACUUMIntoIncludesCommittedWALWrites(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "panel.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err = s.Tx(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(ctx, "CREATE TABLE wal_probe(value TEXT NOT NULL)"); e != nil {
+			return e
+		}
+		_, e := tx.ExecContext(ctx, "INSERT INTO wal_probe(value) VALUES(?)", "committed-in-wal")
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wal, err := os.Stat(path + "-wal")
+	if err != nil || wal.Size() == 0 {
+		t.Fatalf("expected WAL data: %v", err)
+	}
+	snapshot := filepath.Join(t.TempDir(), "snapshot.db")
+	if err = s.Snapshot(ctx, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	copyDB, err := sql.Open("sqlite", snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer copyDB.Close()
+	var got string
+	if err = copyDB.QueryRowContext(ctx, "SELECT value FROM wal_probe").Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != "committed-in-wal" {
+		t.Fatalf("snapshot value=%q", got)
 	}
 }

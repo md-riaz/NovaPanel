@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 )
 
@@ -27,5 +28,39 @@ func TestBackupRowsFilterAndOrdering(t *testing.T) {
 	rows, e = s.Backups(ctx, "", "")
 	if e != nil || len(rows) != 2 || rows[0].ID != "b" {
 		t.Fatalf("all rows=%+v err=%v", rows, e)
+	}
+}
+
+func TestUnresolvedPanelBackupTracksRecoveryDisposition(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	j := Job{ID: "panel-job", Verb: "panel.backup_config", ObjectKey: "panel", Effectful: true, Args: json.RawMessage(`{"repo_id":"repo1"}`), State: "queued"}
+	if err = s.CreateJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	if unresolved, e := s.HasUnresolvedPanelBackup(ctx, "repo1"); e != nil || unresolved {
+		t.Fatalf("queued job vetoed deletion: unresolved=%v err=%v", unresolved, e)
+	}
+	j, err = s.GetJob(ctx, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.State, j.Code = "failed", "interrupted"
+	if err = s.UpdateJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	if unresolved, e := s.HasUnresolvedPanelBackup(ctx, "repo1"); e != nil || !unresolved {
+		t.Fatalf("pending recovery not protected: unresolved=%v err=%v", unresolved, e)
+	}
+	j.State, j.Code = "done", ""
+	if err = s.UpdateJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	if unresolved, e := s.HasUnresolvedPanelBackup(ctx, "repo1"); e != nil || unresolved {
+		t.Fatalf("recovered job retained veto: unresolved=%v err=%v", unresolved, e)
 	}
 }
