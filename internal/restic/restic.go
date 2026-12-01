@@ -413,7 +413,7 @@ func (c *Client) Verify(ctx context.Context, repo Repo, password string, creds C
 		return e
 	}
 	defer os.RemoveAll(scratchDir)
-	_, e = c.runRetry(ctx, repo, password, creds, []string{"restore", snaps[len(snaps)-1].ID, "--target", scratchDir}, nil)
+	_, e = c.runRetry(ctx, repo, password, creds, []string{"restore", snaps[len(snaps)-1].ID, "--target", scratchDir, "--verify"}, nil)
 	if e != nil {
 		return e
 	}
