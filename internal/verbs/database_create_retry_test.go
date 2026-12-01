@@ -129,6 +129,10 @@ func TestCreateWorkerReplayAfterAppliedDDL(t *testing.T) {
 					t.Fatal("retry timeout")
 				}
 			}
+			n2, c2, err := s.DatabaseIntentSecret(ctx, en.Job.ID)
+			if err != nil || string(n2) != string(nonce) || string(c2) != string(ciphertext) {
+				t.Fatal("sealed input changed")
+			}
 			select {
 			case e := <-attempts:
 				if e != nil {
@@ -139,10 +143,6 @@ func TestCreateWorkerReplayAfterAppliedDDL(t *testing.T) {
 			}
 			if !fault.failedPublish || !fault.failedRead {
 				t.Fatal("faults not exercised")
-			}
-			n2, c2, err := s.DatabaseIntentSecret(ctx, en.Job.ID)
-			if err != nil || string(n2) != string(nonce) || string(c2) != string(ciphertext) {
-				t.Fatal("sealed input changed")
 			}
 			claim, err := a.Jobs.Claim(jobs.WithMetadata(ctx, jobs.Metadata{CreatedBy: "owner"}), en.Job.ID, en.ClaimToken)
 			if err != nil || claim["password"] != input.Password {
