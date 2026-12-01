@@ -89,6 +89,16 @@ func TestQueuedRestoreDoesNotBlockRepoDelete(t *testing.T) {
 	}
 }
 
+func TestRunningRestoreBlocksRepoDelete(t *testing.T) {
+	ctx, s, a := restoreDeleteFixture(t)
+	addRestoreRecoveryJob(t, ctx, s, "01ARZ3NDEKTSV4RRFFQ69G5FAW", "running", "", restoreDeleteRepoID)
+	_, err := repoDelete(ctx, a, &repoDeleteArgs{RepoID: restoreDeleteRepoID})
+	requireRestoreDeleteRefusal(t, err)
+	if _, err = s.RepoByID(ctx, restoreDeleteRepoID); err != nil {
+		t.Fatalf("repo was removed: %v", err)
+	}
+}
+
 func TestRestoreAcknowledgementCannotOverridePrimaryRecovery(t *testing.T) {
 	ctx, s, a := restoreDeleteFixture(t)
 	const jobID = "01ARZ3NDEKTSV4RRFFQ69G5FAW"

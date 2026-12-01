@@ -53,7 +53,8 @@ Phases 1–4 (jobs, sites, DB). Reads: `00-foundations.md` F6, F7, F10, F11, F12
     pre-effect failure from a restore that may still need Restic. Under the same repo lock, `repo.delete` therefore
     requires `ack_interrupted_restore_job_ids` to equal the exact current set of those job ULIDs; missing, extra,
     stale, malformed, duplicate, or ambiguously bound evidence fails closed. No IDs are required when that set is
-    empty, and queued restores are not a veto. The acknowledgement means the operator recovered or deliberately
+    empty, and queued restores are not a veto. A `running` residue whose terminal publication failed remains a veto
+    and cannot be acknowledged. The acknowledgement means the operator recovered or deliberately
     abandoned those exact restores; the existing local unregister transaction is the resolution, with no new row
     or RPC. It cannot override primary or panel-backup recovery guards, never calls Restic delete, and never
     discards credentials except through the already-authorized unregister transaction. Follow-up #176 uses this

@@ -225,9 +225,12 @@ func repoDelete(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	if unresolved {
 		return nil, rpc.Errf("precondition_failed", "Backup recovery is still pending")
 	}
-	interrupted, ambiguous, e := a.Store.InterruptedRestoreJobs(ctx, v.RepoID)
+	interrupted, running, ambiguous, e := a.Store.RestoreRepoRecovery(ctx, v.RepoID)
 	if e != nil {
 		return nil, e
+	}
+	if running {
+		return nil, rpc.Errf("precondition_failed", "Restore recovery is still pending")
 	}
 	if ambiguous || len(interrupted) != len(acknowledged) {
 		return nil, rpc.Errf("precondition_failed", "Interrupted restore recovery acknowledgement does not match")
