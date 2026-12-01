@@ -42,7 +42,8 @@ type repoJobArgs struct {
 	Creds    repoCreds `json:"creds,omitempty"`
 }
 type repoDeleteArgs struct {
-	RepoID string `json:"repo_id"`
+	RepoID                    string   `json:"repo_id"`
+	AckInterruptedRestoreJobs []string `json:"ack_interrupted_restore_job_ids,omitempty"`
 }
 
 var repoNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_. -]{0,63}$`)
@@ -205,6 +206,13 @@ func repoDelete(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	if !id.Valid(v.RepoID) {
 		return nil, rpc.Errf("invalid_argument", "Invalid repo id")
 	}
+	acknowledged := make(map[string]bool, len(v.AckInterruptedRestoreJobs))
+	for _, jobID := range v.AckInterruptedRestoreJobs {
+		if !id.Valid(jobID) || acknowledged[jobID] {
+			return nil, rpc.Errf("invalid_argument", "Invalid interrupted restore acknowledgement")
+		}
+		acknowledged[jobID] = true
+	}
 	unlock, e := a.Jobs.LockRepo(ctx, v.RepoID)
 	if e != nil {
 		return nil, e
@@ -216,6 +224,21 @@ func repoDelete(ctx context.Context, a *agent.Agent, args any) (any, error) {
 	}
 	if unresolved {
 		return nil, rpc.Errf("precondition_failed", "Backup recovery is still pending")
+	}
+	interrupted, running, ambiguous, e := a.Store.RestoreRepoRecovery(ctx, v.RepoID)
+	if e != nil {
+		return nil, e
+	}
+	if running {
+		return nil, rpc.Errf("precondition_failed", "Restore recovery is still pending")
+	}
+	if ambiguous || len(interrupted) != len(acknowledged) {
+		return nil, rpc.Errf("precondition_failed", "Interrupted restore recovery acknowledgement does not match")
+	}
+	for _, jobID := range interrupted {
+		if !acknowledged[jobID] {
+			return nil, rpc.Errf("precondition_failed", "Interrupted restore recovery acknowledgement does not match")
+		}
 	}
 	if e := a.Store.DeleteRepo(ctx, v.RepoID); errors.Is(e, sql.ErrNoRows) {
 		return nil, rpc.Errf("not_found", "Repo not found")

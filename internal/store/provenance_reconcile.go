@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"regexp"
+	"strings"
 )
 
 // ProvenanceIdentity is trusted SQLite evidence for one external marker.
@@ -13,6 +15,8 @@ type ProvenanceIdentity struct {
 	DatabaseID                     string
 }
 
+var restoreScratchName = regexp.MustCompile(`^([A-Za-z0-9_]{1,49})__r[0-9]{12}$`)
+
 func (s *Store) ProvenanceIdentity(ctx context.Context, kind, name, objID string) (ProvenanceIdentity, error) {
 	var out ProvenanceIdentity
 	var dbID string
@@ -20,6 +24,28 @@ func (s *Store) ProvenanceIdentity(ctx context.Context, kind, name, objID string
 	switch kind {
 	case "schema":
 		err = s.db.QueryRowContext(ctx, `SELECT id FROM databases WHERE id=? AND name=?`, objID, name).Scan(&dbID)
+		if errors.Is(err, sql.ErrNoRows) {
+			var liveName string
+			if e := s.db.QueryRowContext(ctx, `SELECT name FROM databases WHERE id=?`, objID).Scan(&liveName); e == nil {
+				oldName := liveName
+				if len(oldName) > 57 {
+					oldName = oldName[:57]
+				}
+				oldName += "__old"
+				m := restoreScratchName.FindStringSubmatch(name)
+				if name == oldName || (m != nil && strings.HasPrefix(liveName, m[1])) {
+					out.Known, out.Resource, out.DatabaseID = true, false, objID
+					var active int
+					if e := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE verb='backup.restore' AND object_key=? AND (state IN ('queued','running') OR code='interrupted')`, "db:"+objID).Scan(&active); e != nil {
+						return out, e
+					}
+					out.Live = active > 0
+					return out, nil
+				}
+			} else if !errors.Is(e, sql.ErrNoRows) {
+				return out, e
+			}
+		}
 	case "user":
 		err = s.db.QueryRowContext(ctx, `SELECT db_id FROM db_users WHERE id=? AND username=? AND host='127.0.0.1'`, objID, name).Scan(&dbID)
 	default:

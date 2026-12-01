@@ -71,7 +71,7 @@ though its `Role` is higher — so `firewall.status` (Role A, R/O ✓) is callab
 | `backup.create` | | A | | backups:write | ✓ | ✓ | | `repo:<repo_id>` |
 | `backup.list` | | RO | ✓ | backups:read | | | | |
 | `backup.verify` | | A | | backups:read | ✓ | | | `repo:<repo_id>` |
-| `backup.restore` | | A | | **backups:restore** | ✓ | ✓ | ✓ | `site:<site_id>` or `db:<db_id>` per target, resolved from `backups.target_ref` before enqueue (excluded scope) |
+| `backup.restore` | | A | | **backups:restore** | ✓ | ✓ | ✓ | `site:<site_id>` or `db:<db_id>` per target, resolved from `backups.target_ref` before enqueue (excluded scope); execution then locks `repo:<repo_id>` second through terminal publication |
 | `firewall.status` | | A | ✓ | system:read | | | | |
 | `firewall.apply` | | A | | **firewall:write** | ✓ | ✓ | ✓ | `firewall` (excluded scope, armed revert) |
 | `firewall.confirm` / `firewall.revert` | | A | | firewall:write | | | ✓ | cancels/fires the deadman (automation can confirm) |
@@ -100,7 +100,7 @@ though its `Role` is higher — so `firewall.status` (Role A, R/O ✓) is callab
 | `user.create`/`update`/`delete`/`set_password` | | O | | — | | | ✓ | first owner via local ctl |
 | `user.list` | | A | ✓ | — | | | | |
 | `repo.create` | | A | | backups:write | ✓ | | ✓ | `repo:<repo_id>`; runs `restic init`; password via claim |
-| `repo.delete` | | A | | backups:write | | | ✓ | `repo:<repo_id>` |
+| `repo.delete` | | A | | backups:write | | | ✓ | `repo:<repo_id>`; synchronous local unregister; exact acknowledgement required for recovery-dependent interrupted restores |
 | `repo.list` | | RO | ✓ | backups:read | | | | |
 | `schedule.list`/`set`/`enable`/`disable` | | A | list:✓ | system:read/write | | | | drives F18 |
 | `ols.status` | | A | ✓ | system:read | | | | module (Phase 9, private per-site backend) |

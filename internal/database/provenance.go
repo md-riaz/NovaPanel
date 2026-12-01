@@ -221,3 +221,40 @@ func createManaged(ctx context.Context, runner exec.Runner, kind, name, op, crea
 	}
 	return nil
 }
+
+// ManagedRestoreSchema gives a restore side database the same durable owner as
+// its live database. Callers hold the owning db lock for the entire lifecycle.
+func ManagedRestoreSchema(ctx context.Context, runner exec.Runner, name, owner string) error {
+	if (&validate.V{}).DBName(name) != nil || !id.Valid(owner) {
+		return errors.New("invalid restore database")
+	}
+	if err := Bootstrap(ctx, runner); err != nil {
+		return err
+	}
+	return createManaged(ctx, runner, "schema", name, owner, fmt.Sprintf("CREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci", name), nil)
+}
+
+// ManagedCreateRestoreSchemaFresh refuses any existing schema or marker. In
+// particular, an existing old schema means an earlier swap was interrupted.
+func ManagedCreateRestoreSchemaFresh(ctx context.Context, runner exec.Runner, name, owner string) error {
+	if (&validate.V{}).DBName(name) != nil || !id.Valid(owner) {
+		return errors.New("invalid restore database")
+	}
+	if err := Bootstrap(ctx, runner); err != nil {
+		return err
+	}
+	state, err := runSQL(ctx, runner, fmt.Sprintf("SELECT COALESCE((SELECT phase FROM novapanel.managed_objects WHERE kind='schema' AND name='%s'),'none'),(SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='%s'),COALESCE((SELECT obj_id FROM novapanel.managed_objects WHERE kind='schema' AND name='%s'),'');", name, name, name))
+	if err != nil {
+		return err
+	}
+	if state != "none\t0\t" {
+		return ErrConflict
+	}
+	return createManaged(ctx, runner, "schema", name, owner, fmt.Sprintf("CREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci", name), nil)
+}
+
+// ManagedDropRestoreSchema deletes only a schema whose provenance row is owned
+// by the durable database id, with the marker removed after the external DROP.
+func ManagedDropRestoreSchema(ctx context.Context, runner exec.Runner, name, owner string) error {
+	return managedDrop(ctx, runner, "schema", name, owner)
+}
