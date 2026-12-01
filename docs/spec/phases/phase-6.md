@@ -201,10 +201,13 @@ for an operator to complete — it does not auto-reswap.
   recovery all require the referenced repo ULID to be durably `ready` and still have `role:'panel'`.
   The job keeps primary key `panel`; execution and recovery additionally hold `repo:<repo_id>` in the
   fixed order **panel, then repo**, sharing the repo lifecycle lock. Under both locks they revalidate the
-  exact repo identity, readiness, and role before reading sealed credentials, and retain both locks
-  through the job's durable terminal/recovered disposition. `repo.delete` must refuse while an unresolved
-  `panel.backup_config` recovery still depends on that repo's credentials; the deletion-side query is
-  coordinated with the repository delete implementation rather than weakening this custody rule.
+  exact interrupted job/binding plus repo identity, readiness, and role before reading sealed credentials,
+  and retain both locks through the job's durable terminal/recovered disposition. Recovery scans all job
+  pages: an authoritative successful tag query with no matching snapshot records terminal `failed` /
+  `not_found` with sanitized detail, while provider/query errors retain `interrupted`. `repo.delete` must
+  refuse while an unresolved `panel.backup_config` recovery still depends on that repo's credentials; the
+  deletion-side query is coordinated with the repository delete implementation rather than weakening this
+  custody rule.
 
 **D2 update protocol (folded in so this phase stands alone).** `update.check` fetches a channel
 **`manifest.json` + `manifest.json.sig`**; the agent **verifies the ed25519 signature with a public

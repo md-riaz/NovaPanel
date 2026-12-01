@@ -1,6 +1,7 @@
 package verbs
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -177,41 +178,55 @@ func StartPanelBackupRecovery(ctx context.Context, a *agent.Agent, failed func(e
 }
 
 func reconcilePanelBackups(ctx context.Context, a *agent.Agent) error {
-	items, err := a.Store.ListJobs(ctx, store.JobFilter{State: "failed", Verb: "panel.backup_config", Limit: 200})
-	if err != nil {
-		return err
-	}
-	for _, j := range items {
-		if j.Code != "interrupted" {
-			continue
-		}
-		var args panelBackupJobArgs
-		if err = json.Unmarshal(j.Args, &args); err != nil {
+	before := ""
+	for {
+		items, err := a.Store.ListJobs(ctx, store.JobFilter{State: "failed", Verb: "panel.backup_config", Before: before, Limit: 200})
+		if err != nil {
 			return err
 		}
-		if j.ObjectKey != "panel" || args.RepoID == "" {
-			return errors.New("invalid panel backup recovery job")
-		}
-		unlockPanel, e := a.Jobs.LockPanel(ctx)
-		if e != nil {
-			return e
-		}
-		unlockRepo, e := a.Jobs.LockRepo(ctx, args.RepoID)
-		if e != nil {
+		for _, j := range items {
+			before = j.ID
+			if j.Code != "interrupted" {
+				continue
+			}
+			var args panelBackupJobArgs
+			if err = json.Unmarshal(j.Args, &args); err != nil {
+				return err
+			}
+			if j.ObjectKey != "panel" || args.RepoID == "" {
+				return errors.New("invalid panel backup recovery job")
+			}
+			unlockPanel, e := a.Jobs.LockPanel(ctx)
+			if e != nil {
+				return e
+			}
+			unlockRepo, e := a.Jobs.LockRepo(ctx, args.RepoID)
+			if e != nil {
+				unlockPanel()
+				return e
+			}
+			e = recoverPanelBackup(ctx, a, &j, args)
+			unlockRepo()
 			unlockPanel()
-			return e
+			if e != nil {
+				return e
+			}
 		}
-		e = recoverPanelBackup(ctx, a, &j, args)
-		unlockRepo()
-		unlockPanel()
-		if e != nil {
-			return e
+		if len(items) < 200 {
+			return nil
 		}
 	}
-	return nil
 }
 
 func recoverPanelBackup(ctx context.Context, a *agent.Agent, j *jobs.Job, args panelBackupJobArgs) error {
+	current, err := a.Store.GetJob(ctx, j.ID)
+	if err != nil {
+		return err
+	}
+	if current.Verb != "panel.backup_config" || current.State != "failed" || current.Code != "interrupted" || current.ObjectKey != "panel" || !bytes.Equal(current.Args, j.Args) {
+		return rpc.Errf("precondition_failed", "Interrupted panel backup identity changed")
+	}
+	*j = current
 	repo, err := a.Store.RequireRepoReady(ctx, args.RepoID)
 	if err != nil {
 		return err
@@ -229,8 +244,14 @@ func recoverPanelBackup(ctx context.Context, a *agent.Agent, j *jobs.Job, args p
 	}
 	defer clear(pw)
 	snapshot, err := restic.New(a.Exec).SnapshotsByTag(ctx, restic.Repo{Kind: repo.Kind, Location: repo.Location}, string(pw), restic.Credentials{AWSAccessKeyID: creds.AWSAccessKeyID, AWSSecretAccessKey: creds.AWSSecretAccessKey, SSHKey: creds.SSHKey}, "panel-backup-job:"+j.ID)
-	if err != nil || snapshot == "" {
+	if err != nil {
 		return err
+	}
+	if snapshot == "" {
+		j.State, j.Code, j.Error, j.Progress = "failed", "not_found", "job execution failed", 1
+		now := a.Now()
+		j.Updated, j.Finished = now, &now
+		return a.Store.UpdateJob(ctx, *j)
 	}
 	j.State, j.Step, j.Code, j.Error = "done", "snapshot_created", "", ""
 	j.Result, _ = json.Marshal(map[string]string{"snapshot_id": snapshot})
