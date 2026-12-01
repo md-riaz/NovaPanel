@@ -253,6 +253,9 @@ func (q *Queue) enqueueOperation(ctx context.Context, r store.OperationRequest, 
 	return EnqueueResult{Job: j, ClaimToken: text}, nil
 }
 func (q *Queue) operationKeys(ctx context.Context, j Job) ([]string, error) {
+	if keys, ok, err := backupRestoreKeys(j); ok {
+		return keys, err
+	}
 	s, ok := q.store.(operationStore)
 	if !ok {
 		return []string{j.ObjectKey}, nil

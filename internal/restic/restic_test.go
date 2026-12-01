@@ -1,6 +1,7 @@
 package restic
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -104,6 +105,43 @@ func TestBackupPathResultJSONSummary(t *testing.T) {
 	id, bytes, err := c.BackupPath(context.Background(), Repo{Kind: "local", Location: "/repo"}, "pw", Credentials{}, "/srv/site", []string{"site:test"}, "panel")
 	if err != nil || id != "snap1" || bytes != 123 {
 		t.Fatalf("%q %d %v", id, bytes, err)
+	}
+}
+
+func TestRestoreAndDumpSnapshotArgv(t *testing.T) {
+	r := &scriptedRunner{}
+	c := New(r)
+	c.TempDir = t.TempDir()
+	repo := Repo{Kind: "local", Location: "/repo"}
+	if err := c.Restore(context.Background(), repo, "pw", Credentials{}, "snapshot", "/tmp/restore", []string{"/srv/site/a"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(r.args[0], " "); got != "-r /repo restore snapshot --target /tmp/restore --include /srv/site/a" {
+		t.Fatalf("restore argv: %s", got)
+	}
+	out, err := c.DumpSnapshotFile(context.Background(), repo, "pw", Credentials{}, "snapshot", "db.sql")
+	if err != nil || !bytes.Equal(out, []byte(`{"message_type":"summary","snapshot_id":"snap1","total_bytes_processed":123}`)) {
+		t.Fatalf("dump=%q err=%v", out, err)
+	}
+	if got := strings.Join(r.args[1], " "); got != "-r /repo dump snapshot db.sql" {
+		t.Fatalf("dump argv: %s", got)
+	}
+	for _, argv := range r.args {
+		for _, arg := range argv {
+			if arg == "pw" {
+				t.Fatal("restic secret appeared in argv")
+			}
+		}
+	}
+}
+
+func TestRestoreRejectsInvalidInput(t *testing.T) {
+	c := New(&scriptedRunner{})
+	if err := c.Restore(context.Background(), Repo{Kind: "local", Location: "/repo"}, "pw", Credentials{}, "snap", "relative", nil); err == nil {
+		t.Fatal("accepted relative target")
+	}
+	if _, err := c.DumpSnapshotFile(context.Background(), Repo{Kind: "local", Location: "/repo"}, "pw", Credentials{}, "snap", ""); err == nil {
+		t.Fatal("accepted empty dump path")
 	}
 }
 

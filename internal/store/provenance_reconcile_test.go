@@ -161,3 +161,33 @@ func TestProvenanceIdentityMatchesDurableCreate(t *testing.T) {
 		t.Fatalf("interrupted job not protected: %+v %v", got, err)
 	}
 }
+
+func TestRestoreSidecarProvenanceIdentity(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const db = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	if _, err = s.db.ExecContext(ctx, `INSERT INTO databases(id,name,created) VALUES(?,?,1)`, db, "sample_db"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"sample_db__old", "sample_db__r261129173500"} {
+		got, e := s.ProvenanceIdentity(ctx, "schema", name, db)
+		if e != nil || !got.Known || got.Resource || got.DatabaseID != db || got.Live {
+			t.Fatalf("sidecar %s: %+v %v", name, got, e)
+		}
+	}
+	if err = s.CreateJob(ctx, Job{ID: "01ARZ3NDEKTSV4RRFFQ69G5FAX", Verb: "backup.restore", ObjectKey: "db:" + db, State: "failed", Code: "interrupted", Args: json.RawMessage(`{"backup_id":"backup","target_ref":"` + db + `"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ProvenanceIdentity(ctx, "schema", "sample_db__old", db)
+	if err != nil || !got.Live {
+		t.Fatalf("interrupted restore not protected: %+v %v", got, err)
+	}
+	bad, err := s.ProvenanceIdentity(ctx, "schema", "unrelated", db)
+	if err != nil || bad.Known {
+		t.Fatalf("unrelated schema accepted: %+v %v", bad, err)
+	}
+}

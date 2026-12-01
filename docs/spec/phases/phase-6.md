@@ -45,8 +45,21 @@ Phases 1–4 (jobs, sites, DB). Reads: `00-foundations.md` F6, F7, F10, F11, F12
     needed because jobs are the durable status source; the matching create job evidence must not be pruned
     while its repo exists. The current code has no general job-pruning mechanism, so no pruning machinery is
     introduced. Legacy rows without matching job evidence fail closed.
-    Follow-up #178 acquires restore target then repo in that fixed order; follow-up #176 uses this same repo
-    gate for panel self-backup. `backup.create/list/restore/verify` then
+    `backup.restore` acquires its primary target and then `repo:<repo ULID>` in that fixed order, revalidates
+    the backup-to-repo and target bindings plus repo readiness under both locks before credentials or effects,
+    and holds both through durable terminal publication. A queued restore loses to a completed delete and fails
+    closed on that revalidation. A terminal failed/`interrupted` restore whose persisted `repo_id` matches the
+    repository is conservatively recovery-dependent because existing jobs have no checkpoint that distinguishes
+    pre-effect failure from a restore that may still need Restic. Under the same repo lock, `repo.delete` therefore
+    requires `ack_interrupted_restore_job_ids` to equal the exact current set of those job ULIDs; missing, extra,
+    stale, malformed, duplicate, or ambiguously bound evidence fails closed. No IDs are required when that set is
+    empty, and queued restores are not a veto. A `running` residue whose terminal publication failed remains a veto
+    and cannot be acknowledged. The acknowledgement means the operator recovered or deliberately
+    abandoned those exact restores; the existing local unregister transaction is the resolution, with no new row
+    or RPC. It cannot override primary or panel-backup recovery guards, never calls Restic delete, and never
+    discards credentials except through the already-authorized unregister transaction. Follow-up #176 uses this
+    same repo gate for panel self-backup.
+    `backup.create/list/restore/verify` then
    reference a `repo_id`: per-site path backup
    + per-DB **failure-aware stream** backup; all restic secrets go via env/`*_FILE` written to a
    root-`0600` tmp and removed after, never argv. Recurring backups/verify/retention are driven by the

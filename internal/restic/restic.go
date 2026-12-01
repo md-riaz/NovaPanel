@@ -253,6 +253,30 @@ func (c *Client) SnapshotsByTag(ctx context.Context, repo Repo, password string,
 	return snapshots[len(snapshots)-1].ID, nil
 }
 
+// Restore extracts a snapshot beneath targetDir, optionally restricting paths.
+func (c *Client) Restore(ctx context.Context, repo Repo, password string, creds Credentials, snapshotID, targetDir string, include []string) error {
+	if snapshotID == "" || !filepath.IsAbs(targetDir) || strings.ContainsAny(snapshotID+targetDir, "\x00\r\n") {
+		return errors.New("invalid restore request")
+	}
+	args := []string{"restore", snapshotID, "--target", targetDir}
+	for _, p := range include {
+		if p == "" || strings.ContainsAny(p, "\x00\r\n") {
+			return errors.New("invalid restore include")
+		}
+		args = append(args, "--include", p)
+	}
+	_, err := c.runRetry(ctx, repo, password, creds, args, nil)
+	return err
+}
+
+// DumpSnapshotFile returns one file from a snapshot without extracting the tree.
+func (c *Client) DumpSnapshotFile(ctx context.Context, repo Repo, password string, creds Credentials, snapshotID, filePath string) ([]byte, error) {
+	if snapshotID == "" || filePath == "" || strings.ContainsAny(snapshotID+filePath, "\x00\r\n") {
+		return nil, errors.New("invalid snapshot dump request")
+	}
+	return c.runRetry(ctx, repo, password, creds, []string{"dump", snapshotID, filePath}, nil)
+}
+
 func (c *Client) BackupPath(ctx context.Context, repo Repo, password string, creds Credentials, path string, tags []string, host string) (string, int64, error) {
 	if !filepath.IsAbs(path) || strings.ContainsAny(path, "\x00\r\n") || host == "" {
 		return "", 0, errors.New("invalid backup path or host")

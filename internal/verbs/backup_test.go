@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,33 @@ func TestBackupTargetValidation(t *testing.T) {
 	verify := rpc.Registry["backup.verify"]
 	if verify.ObjectKey(&backupVerifyArgs{RepoID: valid}) != "repo:"+valid || verify.JobObjectKey(&backupVerifyJobArgs{RepoID: valid}) != "repo:"+valid {
 		t.Fatal("backup.verify does not use the repo lock namespace")
+	}
+}
+
+func TestBackupRestoreErrorDoesNotExposeSecret(t *testing.T) {
+	err := resticError(errors.New("Bearer restore-secret"), "Backup restore failed")
+	got := secret.RedactText(fmt.Sprint(err))
+	if strings.Contains(got, "restore-secret") {
+		t.Fatalf("secret leaked in restore error: %s", got)
+	}
+}
+
+func TestBackupRestoreAppliesMaintenanceBeforeAndAfterSwap(t *testing.T) {
+	var events []string
+	err := backupRestoreWithMaintenance("site", func(enabled bool) error {
+		if enabled {
+			events = append(events, "maintenance-on")
+		} else {
+			events = append(events, "maintenance-off")
+		}
+		return nil
+	}, func() error { events = append(events, "nginx-apply"); return nil }, func() error { events = append(events, "swap"); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"maintenance-on", "nginx-apply", "swap", "maintenance-off", "nginx-apply"}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("events=%v want=%v", events, want)
 	}
 }
 
@@ -110,6 +138,52 @@ func TestInterruptedDBBackupReconcilesTaggedSnapshot(t *testing.T) {
 	}
 }
 
+func TestBackupRestoreConfirmAndRegistryContract(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const siteID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	const dbID = "01ARZ3NDEKTSV4RRFFQ69G5FAC"
+	if err = s.Tx(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO sites(id,name,type,docroot,created,updated) VALUES(?,?,?,?,?,?)`, siteID, "example.test", "php", "/srv/example", 1, 1); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx, `INSERT INTO repos(id,name,kind,role,location,created) VALUES(?,?,?,?,?,?)`, "01ARZ3NDEKTSV4RRFFQ69G5FAA", "restore", "local", "site", "/repo", 1); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx, `INSERT INTO databases(id,name,site_id,created) VALUES(?,?,?,?)`, dbID, "sample_db", siteID, 1); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx, `INSERT INTO backups(id,repo_id,target_kind,target_ref,snapshot_id,bytes,state,created) VALUES(?,?,?,?,?,?,?,?)`, "01ARZ3NDEKTSV4RRFFQ69G5FABB", "01ARZ3NDEKTSV4RRFFQ69G5FAA", "site", siteID, "snap", 1, "complete", 1); e != nil {
+			return e
+		}
+		return tx.QueryRowContext(ctx, `INSERT INTO backups(id,repo_id,target_kind,target_ref,snapshot_id,bytes,state,created) VALUES(?,?,?,?,?,?,?,?) RETURNING id`, "01ARZ3NDEKTSV4RRFFQ69G5FABC", "01ARZ3NDEKTSV4RRFFQ69G5FAA", "db", dbID, "snap-db", 1, "complete", 2).Scan(new(string))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := &agent.Agent{Store: s}
+	_, err = backupRestore(ctx, a, &backupRestoreArgs{BackupID: "01ARZ3NDEKTSV4RRFFQ69G5FABB", Confirm: "wrong"})
+	var coded *rpc.CodedError
+	if !errors.As(err, &coded) || coded.Code != "invalid_argument" {
+		t.Fatalf("confirm err=%v", err)
+	}
+	key, err := rpc.Registry["backup.restore"].ResolveObjectKey(ctx, a, &backupRestoreArgs{BackupID: "01ARZ3NDEKTSV4RRFFQ69G5FABB"})
+	if err != nil || key != "site:"+siteID {
+		t.Fatalf("object key=%q err=%v", key, err)
+	}
+	key, err = rpc.Registry["backup.restore"].ResolveObjectKey(ctx, a, &backupRestoreArgs{BackupID: "01ARZ3NDEKTSV4RRFFQ69G5FABC"})
+	if err != nil || key != "db:"+dbID {
+		t.Fatalf("database object key=%q err=%v", key, err)
+	}
+	v := rpc.Registry["backup.restore"]
+	if v.Scope != "backups:restore" || !v.MFA || !v.Slow || !v.Effectful {
+		t.Fatalf("restore registry contract=%+v", v)
+	}
+}
+
 func TestQueuedBackupRechecksRepoReadinessWithoutExternalEffect(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -142,6 +216,49 @@ func TestQueuedBackupRechecksRepoReadinessWithoutExternalEffect(t *testing.T) {
 			err = backupVerifyExec(ctx, a, &jobs.Job{ObjectKey: "repo:" + repoID, Args: args})
 			if !errors.As(err, &coded) || coded.Code != "precondition_failed" || len(runner.args) != 0 {
 				t.Fatalf("verify err=%v external calls=%v", err, runner.args)
+			}
+		})
+	}
+}
+
+func TestQueuedRestoreRechecksRepoReadinessWithoutExternalEffect(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, state string
+		deleteRepo  bool
+	}{{"pending", "queued", false}, {"deleted", "done", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := store.Open(":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			seal, _ := secret.New(make([]byte, 32))
+			const repoID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+			const siteID = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+			const backupID = "01ARZ3NDEKTSV4RRFFQ69G5FAX"
+			seedBackupRepo(t, ctx, s, seal, repoID, tc.state)
+			if err = s.Tx(ctx, func(tx *sql.Tx) error {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO sites(id,name,type,docroot,created,updated) VALUES(?,?,?,?,?,?)`, siteID, "example.test", "php", "/srv/example", 1, 1); err != nil {
+					return err
+				}
+				_, err := tx.ExecContext(ctx, `INSERT INTO backups(id,repo_id,target_kind,target_ref,snapshot_id,bytes,state,created) VALUES(?,?,?,?,?,?,?,?)`, backupID, repoID, "site", siteID, "snapshot", 1, "complete", 1)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.deleteRepo {
+				if err = s.DeleteRepo(ctx, repoID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runner := &backupRecoveryRunner{}
+			a := &agent.Agent{Store: s, Secret: seal, Exec: runner}
+			args, _ := json.Marshal(backupRestoreJobArgs{BackupID: backupID, RepoID: repoID, TargetKind: "site", TargetRef: siteID, Confirm: "example.test", Scope: "file"})
+			err = backupRestoreExec(ctx, a, &jobs.Job{ObjectKey: "site:" + siteID, Args: args})
+			var coded *rpcerr.CodedError
+			if !errors.As(err, &coded) || coded.Code != "precondition_failed" || len(runner.args) != 0 {
+				t.Fatalf("err=%v external calls=%v", err, runner.args)
 			}
 		})
 	}
