@@ -155,7 +155,7 @@ moves it into place as the site user. (Large archives/extract run as jobs.)
 ```
 repo.create{name, kind:'local'|'sftp'|'s3', location, role?:'site'|'panel', creds?:{…}} → job → {repo_id}  + claim(password)   # Slow (restic init); creds sealed; one panel repo max (else conflict)
 repo.list{}                                            → {repos:[{id,name,kind,location,role,status:'pending'|'ready'|'failed'}]}
-repo.delete{repo_id}                                    → {}       # MFA
+repo.delete{repo_id, ack_interrupted_restore_job_ids?:[ULID]} → {} # MFA; exact current restore-recovery set or precondition_failed
 backup.create{repo_id, target_kind:'site'|'db'|'panel', target_ref} → job → {snapshot_id}
 backup.list{repo_id?, target_ref?}                      → {backups:[{id,snapshot_id,target_kind,target_ref,bytes,created}]}
 backup.verify{repo_id, mode?:'check'|'read-data'}       → job → {ok:bool, detail}
