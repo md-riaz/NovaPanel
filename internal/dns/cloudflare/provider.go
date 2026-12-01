@@ -83,13 +83,14 @@ func (p *Provider) request(ctx context.Context, method, path string, input any, 
 	}
 	defer res.Body.Close()
 	var envelope struct {
-		Success    bool            `json:"success"`
-		Result     json.RawMessage `json:"result"`
+		Success    bool              `json:"success"`
+		Errors     []json.RawMessage `json:"errors"`
+		Result     json.RawMessage   `json:"result"`
 		ResultInfo struct {
 			TotalPages int `json:"total_pages"`
 		} `json:"result_info"`
 	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&envelope) != nil || !envelope.Success {
+	if res.StatusCode < 200 || res.StatusCode >= 300 || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&envelope) != nil || !envelope.Success || len(envelope.Errors) != 0 {
 		return errProvider
 	}
 	if output != nil {
@@ -137,7 +138,7 @@ func (p *Provider) Create(ctx context.Context, zone string, r dns.Record) (strin
 	if err = p.request(ctx, http.MethodPost, path, toCF(r), &result); err != nil {
 		return "", err
 	}
-	if result.ID == "" {
+	if result.ID == "" || result.Content != r.Value || ((r.Type == "A" || r.Type == "AAAA" || r.Type == "CNAME") && (result.Proxied == nil || *result.Proxied != r.Proxied)) {
 		return "", errProvider
 	}
 	return result.ID, nil
@@ -195,7 +196,7 @@ func (p *Provider) CleanupTXT(ctx context.Context, fqdn, value string) error {
 		return err
 	}
 	for _, record := range records {
-		if record.Type == "TXT" && record.Name == name && strings.Trim(record.Value, `"`) == value {
+		if record.Type == "TXT" && record.Name == name && record.Value == value {
 			return p.Delete(ctx, zone, record)
 		}
 	}

@@ -19,9 +19,11 @@ func TestProviderCRUD(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer sensitive-token" || !strings.HasPrefix(r.URL.Path, "/client/v4/zones/zone123/dns_records") {
 			t.Fatal("bad request")
 		}
-		result := `{"success":true,"result":{"id":"rec123"}}`
+		result := `{"success":true,"result":{}}`
 		if r.Method == http.MethodGet {
 			result = `{"success":true,"result":[{"id":"rec123","type":"A","name":"www.example.com","content":"192.0.2.1","ttl":1,"proxied":true,"comment":"novapanel:obj_id=one"}]}`
+		} else if r.Method == http.MethodPost {
+			result = `{"success":true,"result":{"id":"rec123","type":"A","name":"www.example.com","content":"192.0.2.1","ttl":1,"proxied":true,"comment":"novapanel:obj_id=one"}}`
 		}
 		if r.Method == http.MethodPost || r.Method == http.MethodPut {
 			b, _ := io.ReadAll(r.Body)
@@ -66,9 +68,9 @@ func TestPresentAndCleanupTXTOnlyOwnValue(t *testing.T) {
 			if body.Name != "_acme-challenge.example.com" || body.Content != "wildcard-value" {
 				t.Fatalf("unexpected TXT: %+v", body)
 			}
-			io.WriteString(w, `{"success":true,"result":{"id":"new"}}`)
+			io.WriteString(w, `{"success":true,"result":{"id":"new","type":"TXT","name":"_acme-challenge.example.com","content":"wildcard-value","ttl":120}}`)
 		case http.MethodGet:
-			io.WriteString(w, `{"success":true,"result":[{"id":"new","type":"TXT","name":"_acme-challenge.example.com","content":"wildcard-value","ttl":120},{"id":"apex","type":"TXT","name":"_acme-challenge.example.com","content":"apex-value","ttl":120}]}`)
+			io.WriteString(w, `{"success":true,"result":[{"id":"quoted","type":"TXT","name":"_acme-challenge.example.com","content":"\"wildcard-value\"","ttl":120},{"id":"new","type":"TXT","name":"_acme-challenge.example.com","content":"wildcard-value","ttl":120},{"id":"apex","type":"TXT","name":"_acme-challenge.example.com","content":"apex-value","ttl":120}]}`)
 		case http.MethodDelete:
 			deleted = append(deleted, r.URL.Path)
 			io.WriteString(w, `{"success":true,"result":{}}`)
@@ -92,6 +94,21 @@ func TestPresentAndCleanupTXTOnlyOwnValue(t *testing.T) {
 	}
 	if len(deleted) != 1 || !strings.HasSuffix(deleted[0], "/new") {
 		t.Fatalf("deleted records: %v", deleted)
+	}
+}
+
+func TestCreateRejectsProviderMismatchAndEnvelopeErrors(t *testing.T) {
+	for _, body := range []string{
+		`{"success":true,"result":{"id":"record","content":"wrong","proxied":true}}`,
+		`{"success":true,"errors":[{"code":1000}],"result":{"id":"record","content":"192.0.2.1","proxied":true}}`,
+	} {
+		p := New("secret", map[string]string{"example.com": "zone123"})
+		p.client = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		})}
+		if _, err := p.Create(context.Background(), "example.com", dns.Record{Type: "A", Name: "www.example.com", Value: "192.0.2.1", TTL: 1, Proxied: true}); err == nil {
+			t.Fatalf("accepted invalid provider response: %s", body)
+		}
 	}
 }
 
