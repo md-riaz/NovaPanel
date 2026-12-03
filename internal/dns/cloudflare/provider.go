@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 
@@ -43,6 +44,9 @@ type cfRecord struct {
 
 func toCF(r dns.Record) cfRecord {
 	v := cfRecord{Type: r.Type, Name: r.Name, Content: r.Value, TTL: r.TTL, Comment: r.Comment}
+	if r.Type == "TXT" {
+		v.Content = encodeTXT(r.Value)
+	}
 	if r.Type == "MX" {
 		v.Priority = &r.Priority
 	}
@@ -53,6 +57,11 @@ func toCF(r dns.Record) cfRecord {
 }
 func fromCF(v cfRecord) dns.Record {
 	r := dns.Record{ID: v.ID, Type: v.Type, Name: v.Name, Value: v.Content, TTL: v.TTL, Comment: v.Comment}
+	if v.Type == "TXT" {
+		if value, ok := decodeTXT(v.Content); ok {
+			r.Value = value
+		}
+	}
 	if v.Priority != nil {
 		r.Priority = *v.Priority
 	}
@@ -60,6 +69,85 @@ func fromCF(v cfRecord) dns.Record {
 		r.Proxied = *v.Proxied
 	}
 	return r
+}
+
+func encodeTXT(value string) string {
+	var content strings.Builder
+	content.WriteByte('"')
+	for i := 0; i < len(value); i++ {
+		if i > 0 && i%255 == 0 {
+			content.WriteString(`" "`)
+		}
+		if value[i] == '"' || value[i] == '\\' || value[i] < 0x20 || value[i] >= 0x7f {
+			fmt.Fprintf(&content, `\%03d`, value[i])
+		} else {
+			content.WriteByte(value[i])
+		}
+	}
+	content.WriteByte('"')
+	return content.String()
+}
+
+func decodeTXT(content string) (string, bool) {
+	content = strings.TrimSpace(content)
+	if len(content) < 2 || content[0] != '"' || strings.ContainsAny(content, "\r\n") {
+		return "", false
+	}
+	var value strings.Builder
+	for len(content) > 0 {
+		if content[0] != '"' {
+			return "", false
+		}
+		content = content[1:]
+		closed := false
+		for len(content) > 0 {
+			if content[0] == '"' {
+				content = strings.TrimSpace(content[1:])
+				closed = true
+				break
+			}
+			if content[0] != '\\' {
+				value.WriteByte(content[0])
+				content = content[1:]
+				continue
+			}
+			content = content[1:]
+			if len(content) == 0 {
+				return "", false
+			}
+			if len(content) >= 3 && content[0] >= '0' && content[0] <= '9' && content[1] >= '0' && content[1] <= '9' && content[2] >= '0' && content[2] <= '9' {
+				decimal := int(content[0]-'0')*100 + int(content[1]-'0')*10 + int(content[2]-'0')
+				if decimal > 255 {
+					return "", false
+				}
+				value.WriteByte(byte(decimal))
+				content = content[3:]
+				continue
+			}
+			value.WriteByte(content[0])
+			content = content[1:]
+		}
+		if !closed {
+			return "", false
+		}
+	}
+	return value.String(), true
+}
+
+func sameContent(record dns.Record, content string) bool {
+	switch record.Type {
+	case "A", "AAAA":
+		want, wantErr := netip.ParseAddr(record.Value)
+		got, gotErr := netip.ParseAddr(content)
+		return wantErr == nil && gotErr == nil && want == got
+	case "CNAME", "MX":
+		return strings.EqualFold(strings.TrimSuffix(record.Value, "."), strings.TrimSuffix(content, "."))
+	case "TXT":
+		got, ok := decodeTXT(content)
+		return ok && got == record.Value
+	default:
+		return content == record.Value
+	}
 }
 
 func (p *Provider) request(ctx context.Context, method, path string, input any, output any) error {
@@ -83,13 +171,14 @@ func (p *Provider) request(ctx context.Context, method, path string, input any, 
 	}
 	defer res.Body.Close()
 	var envelope struct {
-		Success    bool            `json:"success"`
-		Result     json.RawMessage `json:"result"`
+		Success    bool              `json:"success"`
+		Errors     []json.RawMessage `json:"errors"`
+		Result     json.RawMessage   `json:"result"`
 		ResultInfo struct {
 			TotalPages int `json:"total_pages"`
 		} `json:"result_info"`
 	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&envelope) != nil || !envelope.Success {
+	if res.StatusCode < 200 || res.StatusCode >= 300 || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&envelope) != nil || !envelope.Success || len(envelope.Errors) != 0 {
 		return errProvider
 	}
 	if output != nil {
@@ -137,7 +226,7 @@ func (p *Provider) Create(ctx context.Context, zone string, r dns.Record) (strin
 	if err = p.request(ctx, http.MethodPost, path, toCF(r), &result); err != nil {
 		return "", err
 	}
-	if result.ID == "" {
+	if result.ID == "" || !sameContent(r, result.Content) || ((r.Type == "A" || r.Type == "AAAA" || r.Type == "CNAME") && (result.Proxied == nil || *result.Proxied != r.Proxied)) {
 		return "", errProvider
 	}
 	return result.ID, nil
@@ -195,7 +284,7 @@ func (p *Provider) CleanupTXT(ctx context.Context, fqdn, value string) error {
 		return err
 	}
 	for _, record := range records {
-		if record.Type == "TXT" && record.Name == name && strings.Trim(record.Value, `"`) == value {
+		if record.Type == "TXT" && record.Name == name && record.Value == value {
 			return p.Delete(ctx, zone, record)
 		}
 	}
