@@ -174,7 +174,7 @@ func TestVerifyRunsStructuralSubsetAndRestoreComparison(t *testing.T) {
 	if len(r.calls) != 4 {
 		t.Fatalf("expected check, subset, snapshots, restore; got %d", len(r.calls))
 	}
-	if r.calls[0][2] != "check" || r.calls[1][2] != "check" || r.calls[1][3] != "--read-data-subset" || r.calls[1][4] != "5/7" || r.calls[3][2] != "restore" {
+	if r.calls[0][2] != "check" || r.calls[1][2] != "check" || r.calls[1][3] != "--read-data-subset" || r.calls[1][4] != "5/7" || r.calls[3][2] != "restore" || r.calls[3][6] != "--verify" {
 		t.Fatalf("unexpected verify argv: %#v", r.calls)
 	}
 }
