@@ -102,11 +102,29 @@ func TestPresentAndCleanupTXTOnlyOwnValue(t *testing.T) {
 }
 
 func TestTXTContentPresentationRoundTrip(t *testing.T) {
-	for _, value := range []string{"challenge-value", `part "quoted" \\ path`} {
-		got, ok := decodeTXT(encodeTXT(value))
-		if !ok || got != value {
-			t.Fatalf("round trip %q: %q %v", value, got, ok)
-		}
+	tests := []struct {
+		name     string
+		value    string
+		segments int
+	}{
+		{"challenge", "challenge-value", 1},
+		{"escaped", `part "quoted" \\ path`, 1},
+		{"255 octets", strings.Repeat("a", 255), 1},
+		{"256 octets", strings.Repeat("a", 256), 2},
+		{"4096 escaped octets", strings.Repeat(`"\`, 2048), 17},
+		{"4096 non-ASCII octets", strings.Repeat("é", 2048), 17},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			encoded := encodeTXT(test.value)
+			got, ok := decodeTXT(encoded)
+			if !ok || got != test.value {
+				t.Fatalf("round trip: got %q ok=%v", got, ok)
+			}
+			if segments := strings.Count(encoded, `" "`) + 1; segments != test.segments {
+				t.Fatalf("segments=%d want=%d", segments, test.segments)
+			}
+		})
 	}
 	if got, ok := decodeTXT(`"challenge-" "value"`); !ok || got != "challenge-value" {
 		t.Fatalf("split TXT: %q %v", got, ok)

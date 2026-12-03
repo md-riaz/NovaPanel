@@ -75,6 +75,9 @@ func encodeTXT(value string) string {
 	var content strings.Builder
 	content.WriteByte('"')
 	for i := 0; i < len(value); i++ {
+		if i > 0 && i%255 == 0 {
+			content.WriteString(`" "`)
+		}
 		if value[i] == '"' || value[i] == '\\' || value[i] < 0x20 || value[i] >= 0x7f {
 			fmt.Fprintf(&content, `\%03d`, value[i])
 		} else {
