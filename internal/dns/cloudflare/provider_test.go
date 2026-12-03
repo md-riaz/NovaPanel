@@ -65,12 +65,16 @@ func TestPresentAndCleanupTXTOnlyOwnValue(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Fatal(err)
 			}
-			if body.Name != "_acme-challenge.example.com" || body.Content != "wildcard-value" {
+			if body.Name != "_acme-challenge.example.com" || body.Content != `"wildcard-value"` {
 				t.Fatalf("unexpected TXT: %+v", body)
 			}
-			io.WriteString(w, `{"success":true,"result":{"id":"new","type":"TXT","name":"_acme-challenge.example.com","content":"wildcard-value","ttl":120}}`)
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": cfRecord{ID: "new", Type: "TXT", Name: body.Name, Content: body.Content, TTL: 120}})
 		case http.MethodGet:
-			io.WriteString(w, `{"success":true,"result":[{"id":"quoted","type":"TXT","name":"_acme-challenge.example.com","content":"\"wildcard-value\"","ttl":120},{"id":"new","type":"TXT","name":"_acme-challenge.example.com","content":"wildcard-value","ttl":120},{"id":"apex","type":"TXT","name":"_acme-challenge.example.com","content":"apex-value","ttl":120}]}`)
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": []cfRecord{
+				{ID: "literal-quotes", Type: "TXT", Name: "_acme-challenge.example.com", Content: encodeTXT(`"wildcard-value"`), TTL: 120},
+				{ID: "new", Type: "TXT", Name: "_acme-challenge.example.com", Content: encodeTXT("wildcard-value"), TTL: 120},
+				{ID: "apex", Type: "TXT", Name: "_acme-challenge.example.com", Content: encodeTXT("apex-value"), TTL: 120},
+			}})
 		case http.MethodDelete:
 			deleted = append(deleted, r.URL.Path)
 			io.WriteString(w, `{"success":true,"result":{}}`)
@@ -97,18 +101,46 @@ func TestPresentAndCleanupTXTOnlyOwnValue(t *testing.T) {
 	}
 }
 
-func TestCreateRejectsProviderMismatchAndEnvelopeErrors(t *testing.T) {
-	for _, body := range []string{
-		`{"success":true,"result":{"id":"record","content":"wrong","proxied":true}}`,
-		`{"success":true,"errors":[{"code":1000}],"result":{"id":"record","content":"192.0.2.1","proxied":true}}`,
-	} {
-		p := New("secret", map[string]string{"example.com": "zone123"})
-		p.client = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
-		})}
-		if _, err := p.Create(context.Background(), "example.com", dns.Record{Type: "A", Name: "www.example.com", Value: "192.0.2.1", TTL: 1, Proxied: true}); err == nil {
-			t.Fatalf("accepted invalid provider response: %s", body)
+func TestTXTContentPresentationRoundTrip(t *testing.T) {
+	for _, value := range []string{"challenge-value", `part "quoted" \\ path`} {
+		got, ok := decodeTXT(encodeTXT(value))
+		if !ok || got != value {
+			t.Fatalf("round trip %q: %q %v", value, got, ok)
 		}
+	}
+	if got, ok := decodeTXT(`"challenge-" "value"`); !ok || got != "challenge-value" {
+		t.Fatalf("split TXT: %q %v", got, ok)
+	}
+	if _, ok := decodeTXT("challenge-value"); ok {
+		t.Fatal("accepted non-presentation TXT content")
+	}
+}
+
+func TestCreateRejectsProviderMismatchAndEnvelopeErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		record  dns.Record
+		body    string
+		wantErr bool
+	}{
+		{"different address", dns.Record{Type: "A", Value: "192.0.2.1", Proxied: true}, `{"success":true,"result":{"id":"record","content":"192.0.2.2","proxied":true}}`, true},
+		{"errors with success", dns.Record{Type: "A", Value: "192.0.2.1", Proxied: true}, `{"success":true,"errors":[{"code":1000}],"result":{"id":"record","content":"192.0.2.1","proxied":true}}`, true},
+		{"canonical IPv6", dns.Record{Type: "AAAA", Value: "2001:0db8:0:0:0:0:0:1"}, `{"success":true,"result":{"id":"record","content":"2001:db8::1","proxied":false}}`, false},
+		{"canonical hostname", dns.Record{Type: "CNAME", Value: "Target.Example.com"}, `{"success":true,"result":{"id":"record","content":"target.example.com.","proxied":false}}`, false},
+		{"TXT presentation", dns.Record{Type: "TXT", Value: "challenge-value"}, `{"success":true,"result":{"id":"record","content":"\"challenge-value\""}}`, false},
+		{"different decoded TXT", dns.Record{Type: "TXT", Value: "challenge-value"}, `{"success":true,"result":{"id":"record","content":"\"\\\"challenge-value\\\"\""}}`, true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			p := New("secret", map[string]string{"example.com": "zone123"})
+			p.client = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(test.body)), Header: make(http.Header)}, nil
+			})}
+			_, err := p.Create(context.Background(), "example.com", test.record)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("error=%v wantErr=%v", err, test.wantErr)
+			}
+		})
 	}
 }
 
