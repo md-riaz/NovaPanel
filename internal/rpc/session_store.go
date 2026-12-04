@@ -13,6 +13,14 @@ import (
 
 type storedSessions struct{ a *agent.Agent }
 
+// ResolveAPIToken verifies a bearer without accepting browser sessions.
+func ResolveAPIToken(ctx context.Context, a *agent.Agent, token string) (Caller, error) {
+	if !strings.HasPrefix(token, "npat_") || a.Store == nil {
+		return Caller{}, Errf("unauthenticated", "Authentication required")
+	}
+	return (storedSessions{a: a}).Resolve(ctx, token)
+}
+
 func (r storedSessions) Resolve(ctx context.Context, token string) (Caller, error) {
 	return r.resolve(ctx, token, true)
 }

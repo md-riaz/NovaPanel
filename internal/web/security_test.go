@@ -79,6 +79,19 @@ func TestNoMutationOnSafeOrUnknownRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestInternalVerbsHaveNoDirectHTTPRoute(t *testing.T) {
+	for _, verb := range []string{"tokens.verify", "deploy.hook", "deploy.hook_create", "deploy.hook_list", "deploy.hook_delete"} {
+		for _, prefix := range []string{"/", "/v1/"} {
+			f := identityRPC()
+			w := httptest.NewRecorder()
+			setup(t, f).ServeHTTP(w, request("POST", prefix+verb, ""))
+			if w.Code != http.StatusNotFound || len(f.rpcCalls) != 0 {
+				t.Fatalf("%s%s reached an HTTP handler", prefix, verb)
+			}
+		}
+	}
+}
 func TestAnonymousLoginCSRFBeforeCredentials(t *testing.T) {
 	for _, csrf := range []string{"expected", "wrong", ""} {
 		t.Run(csrf, func(t *testing.T) {
