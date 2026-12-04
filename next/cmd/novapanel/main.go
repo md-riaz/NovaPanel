@@ -24,7 +24,7 @@ func main() {
 		mode = os.Args[1]
 	}
 	switch mode {
-	case "serve", "worker", "executor":
+	case "serve", "worker", "executor", "recover-configuration":
 		if len(os.Args) > 2 {
 			log.Fatalf("%s accepts settings through the environment", mode)
 		}
@@ -41,8 +41,8 @@ func run(mode string, store *jobs.Store) error {
 	defer cancel()
 	address := env("PANEL_LISTEN", "127.0.0.1:8183")
 	socket := env("PANEL_RUNTIME_SOCKET", "/run/novapanel-runtime/host.sock")
-	if mode == "executor" {
-		return hostruntime.Serve(ctx, hostruntime.Config{
+	if mode == "executor" || mode == "recover-configuration" {
+		setting := hostruntime.Config{
 			Root:            env("PANEL_RUNTIME_ROOT", "/var/lib/novapanel/runtime"),
 			Socket:          socket,
 			WorkerUser:      env("PANEL_WORKER_USER", "novapanel-worker"),
@@ -52,7 +52,11 @@ func run(mode string, store *jobs.Store) error {
 			ACMEEmail:       os.Getenv("PANEL_ACME_EMAIL"),
 			DNSResolver:     os.Getenv("PANEL_DNS_RESOLVER"),
 			ExpectedAddress: os.Getenv("PANEL_PUBLIC_IP"),
-		})
+		}
+		if mode == "recover-configuration" {
+			return hostruntime.RecoverConfiguration(setting)
+		}
+		return hostruntime.Serve(ctx, setting)
 	}
 	if os.Geteuid() == 0 {
 		return fmt.Errorf("run the %s as an unprivileged user", mode)

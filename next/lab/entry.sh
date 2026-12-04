@@ -24,5 +24,6 @@ export SSL_CERT_FILE="$REQUESTS_CA_BUNDLE"
 export PEBBLE_VA_NOSLEEP=1 PEBBLE_WFE_NONCEREJECT=0 PEBBLE_AUTHZREUSE=0
 cd /var/lib/novapanel/app
 (umask 0007; setpriv --reuid novapanel-web --regid novapanel-app --clear-groups novapanel migrate --force)
+novapanel recover-configuration
 cd /lab
 exec /usr/bin/supervisord -n -c /lab/supervisor.conf

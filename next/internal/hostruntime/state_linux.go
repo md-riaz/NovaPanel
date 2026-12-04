@@ -169,7 +169,7 @@ func (host *runtimeHost) pendingFile() string {
 
 func (host *runtimeHost) apply(ctx context.Context, input request) (control.Outcome, error) {
 	if err := host.recoverSwitch(ctx); err != nil {
-		return control.Outcome{}, err
+		return control.Outcome{}, errors.Join(control.ErrUnavailable, err)
 	}
 	data, err := json.Marshal(input)
 	if err != nil {
@@ -217,6 +217,28 @@ func (host *runtimeHost) execute(ctx context.Context, input request, job jobStat
 	err := readJSON(host.siteFile(intent.SiteID), maxReply, &site)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return control.Outcome{}, err
+	}
+	if errors.Is(err, os.ErrNotExist) && intent.Kind == control.RemoveSite {
+		// A failed create may have staged a workspace without committing a site.
+		// Its durable ID proves ownership only with the matching workspace marker.
+		for _, dir := range []string{nginxDir, phpDir} {
+			file := filepath.Join(dir, "novapanel-starter-"+intent.SiteID+".conf")
+			if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
+				return control.Outcome{}, control.ErrConflict
+			}
+		}
+		if _, err := os.Lstat(host.workspace(intent.SiteID)); err == nil {
+			if err := host.clearSiteFiles(intent.SiteID); err != nil {
+				return control.Outcome{}, err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return control.Outcome{}, err
+		}
+		tombstone := siteState{ID: intent.SiteID, Removed: true, LastJob: jobID}
+		if err := writeJSON(host.siteFile(intent.SiteID), tombstone); err != nil {
+			return control.Outcome{}, errors.Join(control.ErrUnavailable, err)
+		}
+		return host.complete(jobID, job, control.Outcome{Message: "Site reservation removed; backups retained."})
 	}
 	if site.Removed && intent.Kind == control.RemoveSite {
 		return host.complete(jobID, job, control.Outcome{Message: "Site already removed; backups retained."})
@@ -274,7 +296,7 @@ func (host *runtimeHost) execute(ctx context.Context, input request, job jobStat
 	case control.CheckDNS:
 		outcome = host.checkDNS(ctx, site.Domain)
 		if site.Certificate != "" {
-			if host.httpsReady(ctx, site) {
+			if host.httpsReady(ctx, site, true) {
 				outcome.TLS = "active"
 			} else {
 				outcome.TLS = "unavailable"
@@ -287,7 +309,7 @@ func (host *runtimeHost) execute(ctx context.Context, input request, job jobStat
 			return outcome, control.ErrConflict
 		}
 		if intent.Kind == control.IssueTLS && site.Certificate != "" {
-			if !host.httpsReady(ctx, site) {
+			if !host.httpsReady(ctx, site, true) {
 				return control.Outcome{Message: "Use renew to replace the configured certificate; it did not verify."}, control.ErrConflict
 			}
 			return host.complete(jobID, job, control.Outcome{TLS: "active", Message: "HTTPS is already configured; use renew to replace the certificate."})
@@ -369,7 +391,10 @@ func (host *runtimeHost) switchSite(ctx context.Context, pending transition) err
 	if err := host.installConfigs(ctx, pending, true); err != nil {
 		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		return errors.Join(err, host.recoverSwitch(recovery))
+		if recoveryErr := host.recoverSwitch(recovery); recoveryErr != nil {
+			return errors.Join(control.ErrUnavailable, err, recoveryErr)
+		}
+		return err
 	}
 	if err := writeJSON(host.siteFile(pending.After.ID), pending.After); err != nil {
 		return errors.Join(control.ErrUnavailable, err)

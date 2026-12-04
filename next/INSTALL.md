@@ -22,7 +22,7 @@ Transfer `bin/novapanel` and `deploy/` together from the same trusted release. O
 | `/var/lib/novapanel/app` | Shared setgid workspace with SQLite including any WAL/SHM state; `novapanel-web` and `novapanel-worker` run separately in `novapanel-app` |
 | `/var/lib/novapanel/runtime` | Root-owned runtime state and backups, site files with per-site access; neither app account reads or runs customer code |
 | `/run/novapanel-runtime/host.sock` | Recreated on start; private to the root executor and the worker's account group |
-| `/etc/nginx/conf.d`, `/etc/php/8.3/fpm/pool.d` | Root executor manages validated site configs; local per-site FPM sockets live in `/run/php` |
+| `/etc/nginx/conf.d`, `/etc/php/8.3/fpm/pool.d` | Root executor manages validated site configs; local per-site FPM sockets live under `/var/lib/novapanel/runtime/fpm/` |
 
 Review `sudo systemctl status novapanel-{web,worker,runtime}.service` and `curl -fsS http://127.0.0.1:8183/up`. The executor is the only root NovaPanel process. Nginx and PHP-FPM masters run as root to bind ports and use unprivileged Nginx/site workers. Never point either app process at an alternate customer directory or give the dashboard the executor group.
 
@@ -45,6 +45,8 @@ panel token:create automation sites:read,jobs:read
 Copy the one-time token securely; revocation is `panel token:revoke <id>`. Keep passwords/tokens out of shell arguments, output captures and logs. Dashboard application listener `PANEL_LISTEN` must be loopback. For initial administration, use an SSH tunnel (`ssh -NL 8183:127.0.0.1:8183 <vps>`) and visit `http://127.0.0.1:8183`. The default public Nginx host returns 404 and the dashboard stays on loopback. Continue using the SSH tunnel for dashboard access, or configure a dedicated trusted HTTPS reverse proxy with its own access policy. Configure `APP_URL` to the effective dashboard URL; using `https://` enables secure session cookies, so use a matching HTTPS access path.
 
 `PANEL_PUBLIC_ADDRESS` defaults to `:80`; Nginx uses 443 for HTTPS, with PHP-FPM private. Set `PANEL_ACME_EMAIL`, optionally `PANEL_ACME_URL` for a deliberate staging CA, and `PANEL_PUBLIC_IP` if DNS should match an explicit address. `PANEL_DNS_RESOLVER` optionally sets the resolver's host and port. For an in-place change to the validation/listener settings, stop the panel first and consult the runtime ownership contract; do not edit the generated vhosts. Public HTTP-01 needs reachable port 80 and the correct DNS records. Site backups include files and required site metadata, not databases or a rollback snapshot of the VPS; removing a site retains independent backups, and restore requires an existing site.
+
+The recovery unit restores any journaled on-disk configuration before Nginx or PHP-FPM starts. The runtime verifies the recovered configuration once the daemons are running. The web and worker share the authoritative admission database. A compromised web process able to write that database could authorize the worker to perform any supported typed host operation. The executor still validates each intent and accepts only the worker UID.
 
 ## Reinstall, upgrade and rollback
 

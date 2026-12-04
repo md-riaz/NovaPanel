@@ -33,11 +33,12 @@ func (s *Store) Run(ctx context.Context, executor control.Executor) error {
 			return err
 		}
 		defer lock.Close()
-		tx, err := lock.Begin(ctx)
+		lockCtx := context.WithoutCancel(ctx)
+		tx, err := lock.Begin(lockCtx)
 		if err != nil {
 			return errors.New("jobs: could not acquire the SQLite worker lock")
 		}
-		defer tx.Rollback(context.WithoutCancel(ctx))
+		defer tx.Rollback(lockCtx)
 	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -135,6 +136,11 @@ func (s *Store) deliver(ctx context.Context, executor control.Executor, id strin
 			case errors.Is(applyErr, control.ErrInvalid):
 				message = "The runtime rejected the stored operation."
 			}
+			if intent.Kind == control.ChangeDomain {
+				if _, err := db.Exec(ctx, `DELETE FROM starter_domain_claims WHERE site_id = ? AND domain = ? AND domain != (SELECT domain FROM starter_sites WHERE id = ?)`, intent.SiteID, intent.Domain, intent.SiteID); err != nil {
+					return err
+				}
+			}
 			return finish(ctx, id, "failed", message, "")
 		}
 		if err := applyResult(ctx, intent, result); err != nil {
@@ -155,6 +161,9 @@ func (s *Store) deliver(ctx context.Context, executor control.Executor, id strin
 				message = "DNS readiness is unavailable. Verify the resolver and expected public IP, then check again."
 			}
 		}
+		if intent.Kind == control.CheckDNS && result.TLS == "unavailable" {
+			message += " HTTPS did not verify. Check Nginx health and renew the configured certificate."
+		}
 		return finish(ctx, id, "succeeded", message, output)
 	})
 }
@@ -171,7 +180,7 @@ func applyResult(ctx context.Context, intent control.Intent, result control.Outc
 		_, err = db.Exec(ctx, `UPDATE starter_sites SET status = 'active' WHERE id = ?`, intent.SiteID)
 	case control.ChangeDomain:
 		if _, err = db.Exec(ctx, `DELETE FROM starter_domain_claims WHERE site_id = ? AND domain = (SELECT domain FROM starter_sites WHERE id = ?) AND domain != ?`, intent.SiteID, intent.SiteID, intent.Domain); err == nil {
-			_, err = db.Exec(ctx, `UPDATE starter_sites SET domain = ?, dns = 'unknown', tls = 'off' WHERE id = ? AND domain != ?`, intent.Domain, intent.SiteID, intent.Domain)
+			_, err = db.Exec(ctx, `UPDATE starter_sites SET domain = ?, dns = 'unknown', tls = 'none' WHERE id = ? AND domain != ?`, intent.Domain, intent.SiteID, intent.Domain)
 		}
 	case control.RemoveSite:
 		if _, err = db.Exec(ctx, `UPDATE starter_sites SET status = 'removed' WHERE id = ?`, intent.SiteID); err == nil {

@@ -28,14 +28,11 @@ func Serve(ctx context.Context, config Config) error {
 	if err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(filepath.Join(host.Root, "state", "lock"), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+	lock, err := host.lock()
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return fmt.Errorf("host runtime already active: %w", err)
-	}
 	startup, cancel := context.WithTimeout(ctx, jobTimeout)
 	err = host.recoverSwitch(startup)
 	if err == nil {
@@ -220,4 +217,47 @@ func newHost(config Config) (*runtimeHost, error) {
 		return nil, control.ErrInvalid
 	}
 	return host, nil
+}
+
+func (host *runtimeHost) lock() (*os.File, error) {
+	lock, err := os.OpenFile(filepath.Join(host.Root, "state", "lock"), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("host runtime already active: %w", err)
+	}
+	return lock, nil
+}
+
+// RecoverConfiguration restores the journaled on-disk configuration before
+// daemons start. Serve still verifies recovery against the running services.
+func RecoverConfiguration(config Config) error {
+	host, err := newHost(config)
+	if err != nil {
+		return err
+	}
+	lock, err := host.lock()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	var pending transition
+	if err := readJSON(host.pendingFile(), maxReply, &pending); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	var saved siteState
+	if err := readJSON(host.siteFile(pending.After.ID), maxReply, &saved); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if saved != pending.After && saved != pending.Before {
+		return control.ErrConflict
+	}
+	nginx, fpm := host.configChanges(pending)
+	forward := saved == pending.After
+	return errors.Join(nginx.set(forward), fpm.set(forward))
 }

@@ -392,7 +392,7 @@ components:
         workload: { $ref: '#/components/schemas/Workload' }
         status: { type: string, enum: [provisioning, active] }
         dns: { type: string }
-        tls: { type: string, enum: [none, active] }
+        tls: { type: string, enum: [none, active, unavailable] }
         latest_job_id: { $ref: '#/components/schemas/ID' }
     Job:
       type: object

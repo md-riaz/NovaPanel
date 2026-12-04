@@ -59,7 +59,7 @@ if [[ $mode != rollback ]]; then
 else
     [[ -x $target/novapanel ]] || { echo 'Unknown rollback release.' >&2; exit 1; }
 fi
-roles=(web worker runtime)
+roles=(web worker runtime recovery)
 for role in "${roles[@]}"; do
     unit=novapanel-$role.service
     if [[ $mode != rollback ]]; then
@@ -93,6 +93,7 @@ activate() {
     systemctl daemon-reload || return
     ln -sfnT -- "$1" "$base/current.new" || return
     mv -Tf -- "$base/current.new" "$base/current" || return
+    systemctl enable novapanel-recovery.service || return
     systemctl enable --now nginx.service php8.3-fpm.service novapanel-runtime.service novapanel-worker.service novapanel-web.service
 }
 

@@ -235,7 +235,7 @@ func (host *runtimeHost) installConfigs(ctx context.Context, change transition, 
 			return err
 		}
 		if want.Certificate != "" {
-			if err := waitFor(ctx, func() bool { return host.httpsReady(ctx, want) }); err != nil {
+			if err := waitFor(ctx, func() bool { return host.httpsReady(ctx, want, forward) }); err != nil {
 				return fmt.Errorf("Nginx is not serving the intended HTTPS certificate: %w", err)
 			}
 		}

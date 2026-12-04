@@ -107,7 +107,7 @@ func (host *runtimeHost) stageCertificate(ctx context.Context, site siteState) e
 		if err := trustedDir(final, 0, false); err != nil {
 			return err
 		}
-		_, _, _, err := loadCertificate(certFile, keyFile, site.Domain)
+		_, _, _, err := loadCertificate(certFile, keyFile, site.Domain, true)
 		return err
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -143,7 +143,7 @@ func (host *runtimeHost) stageCertificate(ctx context.Context, site siteState) e
 	if err != nil {
 		return err
 	}
-	_, certData, keyData, err := loadCertificate(cert, key, site.Domain)
+	_, certData, keyData, err := loadCertificate(cert, key, site.Domain, true)
 	if err != nil {
 		return err
 	}
@@ -187,7 +187,7 @@ func acmeFiles(config, name, certLink, keyLink string) (string, string, error) {
 	return paths[0], paths[1], nil
 }
 
-func loadCertificate(certPath, keyPath, domain string) (tls.Certificate, []byte, []byte, error) {
+func loadCertificate(certPath, keyPath, domain string, requireCurrent bool) (tls.Certificate, []byte, []byte, error) {
 	files := make([][]byte, 0, 2)
 	for _, path := range []string{certPath, keyPath} {
 		file, err := regular(path, 0)
@@ -203,15 +203,15 @@ func loadCertificate(certPath, keyPath, domain string) (tls.Certificate, []byte,
 	}
 	pair, err := tls.X509KeyPair(files[0], files[1])
 	now := time.Now()
-	if err != nil || pair.Leaf == nil || pair.Leaf.VerifyHostname(domain) != nil || now.Before(pair.Leaf.NotBefore) || !now.Before(pair.Leaf.NotAfter) {
+	if err != nil || pair.Leaf == nil || pair.Leaf.VerifyHostname(domain) != nil || (requireCurrent && (now.Before(pair.Leaf.NotBefore) || !now.Before(pair.Leaf.NotAfter))) {
 		return tls.Certificate{}, nil, nil, errors.New("certificate does not match the managed site or validity period")
 	}
 	return pair, files[0], files[1], nil
 }
 
-func (host *runtimeHost) httpsReady(ctx context.Context, site siteState) bool {
+func (host *runtimeHost) httpsReady(ctx context.Context, site siteState, requireCurrent bool) bool {
 	cert, key := host.certificatePaths(site)
-	pair, _, _, err := loadCertificate(cert, key, site.Domain)
+	pair, _, _, err := loadCertificate(cert, key, site.Domain, requireCurrent)
 	if err != nil {
 		return false
 	}

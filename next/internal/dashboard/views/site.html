@@ -15,7 +15,7 @@
     <p class="muted">Point your DNS records at this server, then verify DNS before requesting a certificate.</p>
     <form class="flex flex-wrap gap-2" method="post">{{csrfField}}<input name="key" type="hidden" value="{{.Key}}">
       <button class="button" formaction="/sites/{{.Site.ID}}/dns">Check DNS</button>
-      {{if eq .Site.TLS "active"}}<button class="button" formaction="/sites/{{.Site.ID}}/renew">Renew HTTPS</button>
+      {{if or (eq .Site.TLS "active") (eq .Site.TLS "unavailable")}}<button class="button" formaction="/sites/{{.Site.ID}}/renew">Renew HTTPS</button>
       {{else}}<button class="button" formaction="/sites/{{.Site.ID}}/issue">Issue HTTPS</button>{{end}}
     </form>
     <details><summary class="cursor-pointer font-medium">Change domain</summary>

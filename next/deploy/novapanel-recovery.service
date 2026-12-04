@@ -1,0 +1,15 @@
+[Unit]
+Description=Recover interrupted NovaPanel site configuration before starting Nginx and PHP-FPM
+Before=nginx.service php8.3-fpm.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/novapanel/novapanel.env
+WorkingDirectory=/var/lib/novapanel/runtime
+ExecStart=/opt/novapanel/current/novapanel recover-configuration
+UMask=0027
+ProtectHome=yes
+
+[Install]
+RequiredBy=nginx.service php8.3-fpm.service

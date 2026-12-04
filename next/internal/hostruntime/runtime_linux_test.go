@@ -201,3 +201,25 @@ func TestDNSAndSafeLogProjection(t *testing.T) {
 		t.Fatalf("unsafe error projection: %q", got)
 	}
 }
+
+func TestFailedCreateReservationCanBeRetired(t *testing.T) {
+	host := runtimeHost{Config: Config{Root: t.TempDir()}}
+	for _, dir := range []string{"state", "jobs", "content"} {
+		if err := os.Mkdir(filepath.Join(host.Root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, job := control.NewID(), control.NewID()
+	intent := request{JobID: job, Intent: control.Intent{Kind: control.RemoveSite, SiteID: id}}
+	if _, err := host.apply(context.Background(), intent); err != nil {
+		t.Fatal(err)
+	}
+	var retired siteState
+	if err := readJSON(host.siteFile(id), maxReply, &retired); err != nil || !retired.Removed || retired.ID != id {
+		t.Fatalf("missing retire marker: %+v, %v", retired, err)
+	}
+	created := request{JobID: control.NewID(), Intent: control.Intent{Kind: control.CreateSite, SiteID: id, Domain: "example.test", Workload: "static"}}
+	if _, err := host.apply(context.Background(), created); !errors.Is(err, control.ErrConflict) {
+		t.Fatalf("retired site ID could be reused: %v", err)
+	}
+}
