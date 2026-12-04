@@ -1,0 +1,32 @@
+@import "tailwindcss" source(none);
+@source "../internal";
+
+@theme {
+  --color-ink: #17263c;
+  --color-accent: #0d665c;
+  --color-muted: #4b5f72;
+}
+
+@layer base {
+  body { @apply bg-slate-100 text-ink antialiased; }
+  :focus-visible { outline: 3px solid #138578; outline-offset: 3px; }
+  input[type="radio"] { @apply accent-accent; }
+}
+
+@layer components {
+  .panel { @apply rounded-xl border border-slate-200 bg-white shadow-sm; }
+  .button { @apply inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-ink hover:bg-slate-50; }
+  .button-primary { @apply border-accent bg-accent text-white hover:bg-teal-800; }
+  .eyebrow { @apply text-xs font-semibold uppercase tracking-wider text-muted; }
+  .muted { @apply text-muted; }
+  .field { @apply min-h-11 rounded-lg border border-slate-400 bg-white px-3 py-2 text-ink; }
+  .status { @apply inline-flex items-center rounded-full bg-slate-100 px-2.5 py-1 text-sm font-medium text-ink; }
+  .nav-link { @apply inline-flex min-h-11 items-center rounded-lg px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-800; }
+  .nav-link[aria-current="page"] { @apply bg-slate-800 text-white; }
+  .panel-navigation { @apply flex w-full flex-wrap gap-1 sm:w-auto; }
+  .nav-trigger { display: none; }
+  @media (width < 40rem) {
+    .nav-closed { display: none; }
+    .nav-trigger:not([hidden]) { display: inline-flex; }
+  }
+}

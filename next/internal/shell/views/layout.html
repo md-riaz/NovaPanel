@@ -1,0 +1,41 @@
+{{define "layout"}}
+<!doctype html>
+<html lang="en" hx-history="false">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true}'>
+  <title>{{block "title" .}}{{end}} · NovaPanel</title>
+  <link rel="stylesheet" href="/vendor/panel/app.css">
+  <script defer src="/vendor/panel/app.js"></script>
+  <script defer src="/vendor/panel/htmx.js"></script>
+  <script defer src="/vendor/panel/alpine.js"></script>
+</head>
+<body>
+  <a class="sr-only focus:not-sr-only focus:absolute focus:z-10 focus:m-2 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2" href="#main">Skip to content</a>
+  <header class="border-b border-slate-800 bg-slate-950 text-white" x-data="panelNav" x-on:keydown.escape="dismiss">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-3 sm:justify-start sm:px-8">
+      <a href="/sites" class="inline-flex min-h-11 items-center gap-3 font-semibold tracking-tight">
+        <span class="grid size-8 place-items-center rounded-lg bg-teal-300 text-slate-950" aria-hidden="true">N</span>
+        NovaPanel
+      </a>
+      <button type="button" hidden class="button nav-trigger" x-ref="trigger" x-on:click="toggle"
+        x-bind:aria-expanded="expanded" aria-controls="panel-navigation">Menu</button>
+      <nav id="panel-navigation" aria-label="Panel" x-bind:class="navClass" class="panel-navigation">
+        {{range shared "navigation"}}
+        <a href="{{.Href}}" class="nav-link" {{if .Active}}aria-current="page"{{end}}>{{.Label}}</a>
+        {{end}}
+      </nav>
+    </div>
+  </header>
+  {{if shared "preview"}}
+  <div class="border-b border-teal-200 bg-teal-50 text-teal-950">
+    <p class="mx-auto max-w-6xl px-4 py-2 text-sm sm:px-8"><strong>Development preview.</strong> Sample sites and jobs only.</p>
+  </div>
+  {{end}}
+  <main id="main" tabindex="-1" class="mx-auto max-w-6xl px-4 py-7 sm:px-8 sm:py-10">
+    {{block "content" .}}{{end}}
+  </main>
+</body>
+</html>
+{{end}}

@@ -1,0 +1,79 @@
+{{template "layout" .}}
+
+{{define "title"}}Create site{{end}}
+
+{{define "content"}}
+<div class="space-y-6">
+  <header class="space-y-3">
+    <a class="button" href="/sites">All sites</a>
+    <h1 class="text-3xl font-semibold">Create site</h1>
+  </header>
+  <div id="site-creation" class="max-w-2xl">
+    {{template "site-create-content" .}}
+  </div>
+</div>
+{{end}}
+
+{{define "site-create-content"}}
+{{if .Reviewed}}
+<section class="panel mb-4 space-y-4 p-4 sm:p-6" aria-labelledby="site-review-title">
+  <h2 class="text-lg font-semibold" id="site-review-title" tabindex="-1" autofocus>Review site</h2>
+  <dl class="grid gap-4 sm:grid-cols-3">
+    <div class="min-w-0">
+      <dt class="muted">Domain</dt>
+      <dd class="font-medium break-all">{{.Form.Domain}}</dd>
+    </div>
+    <div>
+      <dt class="muted">Workload</dt>
+      <dd class="font-medium">{{if eq .Form.Workload "php"}}PHP{{else}}Static / HTML{{end}}</dd>
+    </div>
+    <div>
+      <dt class="muted">HTTPS</dt>
+      <dd class="font-medium">{{if eq .Form.TLS "later"}}Set up later{{else}}Automatic{{end}}</dd>
+    </div>
+  </dl>
+  <p class="muted">Site provisioning is unavailable in this release.</p>
+  <a class="button" href="#site-form-title">Edit settings</a>
+</section>
+{{end}}
+<form class="panel space-y-5 p-4 sm:p-6" method="post" action="/sites/create"
+      hx-post="/sites/create" hx-target="#site-creation" hx-swap="innerHTML" aria-labelledby="site-form-title">
+  {{csrfField}}
+  <h2 class="text-lg font-semibold" id="site-form-title" tabindex="-1">Site settings</h2>
+  {{if or (error "workload") (error "domain") (error "tls")}}
+  <p role="alert" tabindex="-1" autofocus>Check the highlighted fields and review again.</p>
+  {{end}}
+  <fieldset class="min-w-0" {{if error "workload"}}aria-describedby="site-workload-error"{{end}}>
+    <legend class="mb-2 font-medium">Workload</legend>
+    <div class="grid gap-2 sm:grid-cols-2">
+      <label class="flex items-start gap-3 rounded-lg border border-current/20 p-3">
+        <input class="mt-1" type="radio" name="workload" value="static" required {{if eq .Form.Workload "static"}}checked{{end}}>
+        <span><span class="block font-medium">Static / HTML</span><span class="muted text-sm">HTML, CSS and JavaScript files</span></span>
+      </label>
+      <label class="flex items-start gap-3 rounded-lg border border-current/20 p-3">
+        <input class="mt-1" type="radio" name="workload" value="php" required {{if eq .Form.Workload "php"}}checked{{end}}>
+        <span><span class="block font-medium">PHP</span><span class="muted text-sm">A site that runs PHP on the server</span></span>
+      </label>
+    </div>
+    {{with error "workload"}}<p class="mt-2 text-sm" id="site-workload-error">{{.}}</p>{{end}}
+  </fieldset>
+  <div class="space-y-2">
+    <label class="block font-medium" for="site-domain">Domain</label>
+    <input class="field w-full" id="site-domain" name="domain" type="text" inputmode="url"
+           value="{{.Form.Domain}}" placeholder="example.com" spellcheck="false" autocapitalize="none" maxlength="253" required
+           aria-describedby="site-domain-help{{if error "domain"}} site-domain-error{{end}}" {{if error "domain"}}aria-invalid="true"{{end}}>
+    <p class="muted text-sm" id="site-domain-help">Use the domain visitors will open in their browser.</p>
+    {{with error "domain"}}<p class="text-sm" id="site-domain-error">{{.}}</p>{{end}}
+  </div>
+  <details class="space-y-2" {{if or (eq .Form.TLS "later") (error "tls")}}open{{end}}>
+    <summary class="cursor-pointer font-medium">Advanced settings</summary>
+    <label class="block" for="site-tls">HTTPS certificate</label>
+    <select class="field w-full" id="site-tls" name="tls" {{if error "tls"}}aria-invalid="true" aria-describedby="site-tls-error"{{end}}>
+      <option value="automatic" {{if eq .Form.TLS "automatic"}}selected{{end}}>Request automatically when DNS is ready</option>
+      <option value="later" {{if eq .Form.TLS "later"}}selected{{end}}>Set up later</option>
+    </select>
+    {{with error "tls"}}<p class="text-sm" id="site-tls-error">{{.}}</p>{{end}}
+  </details>
+  <button class="button button-primary" type="submit">Review site</button>
+</form>
+{{end}}
