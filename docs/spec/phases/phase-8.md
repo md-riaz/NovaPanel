@@ -5,11 +5,18 @@ A versioned, token-scoped **public REST API** (`/v1`) that is a thin authorized 
 verbs, plus the **inbound deploy webhook** (D1). Scripts/CI can drive the panel safely; a compromised
 token inherits only its scopes, and underneath only the fixed agent verbs.
 
-> **OWED — before build.** (1) **Token-scope split:** state what Phase 2 / migration `0004_api_tokens`
-> already landed (token table, `tokens.create/list/revoke`, agent-side scope enforcement) versus what Phase 8
-> adds (the `/v1` router, OpenAPI, scope map surfaced per route). (2) **`deploy.hook` synthetic actor / role /
-> scope:** the webhook is not a user session, so its actor identity, role and scope for audit and dispatcher
-> checks must be ruled (01 keeps `deploy.hook` Internal, web-peer-gated). Neither is specified yet.
+## #66 — bearer REST core
+
+This slice ships GET jobs list/detail, GET sites list/detail, and POST/PATCH/DELETE sites.
+[OpenAPI 3.1](../../api/openapi.yaml) lists the seven operations. The
+[handoff](../../phase8-api-foundation-handoff.md#66-bearer-rest-core-ruling) records the fixed
+route bindings, transport rules and slice verification. The remaining deliverables below are
+phase completion targets. Job cancel, cookies, synchronous mutations, secret claims, WordPress
+creation, the other resources and the webhook are deferred.
+
+> Phase 2 landed the token table, `tokens.create/list/revoke` and agent-side scope enforcement.
+> Phase 8 adds the web-peer verifier (#181), REST router, OpenAPI and per-route scope documentation.
+> The synthetic actor, role and scope for the internal webhook adapter are owed before that slice.
 
 ## Depends on
 Phases 1–6, **and Phase 7** for the `dns:*` scopes/resources (gate those routes on a configured DNS
@@ -28,10 +35,10 @@ Also `00-foundations.md` F2–F4, F6, F11, F13.
    read+write, `deploy`. **Excluded from ordinary tokens:** `backups:restore`, `firewall:write`,
    `ssh:write`, `tokens:write`, `system:power` — these need a user+MFA session or an explicit
    step-up **automation grant**. **No scope maps to a shell or a raw verb.**
-4. **Async job surface:** every mutation returns `202 { job, links }`; `GET /v1/jobs/{id}` polls
-   status/progress/events/result (maps to F6 `job.status`). `POST /v1/jobs/{id}/cancel`.
-5. **Idempotency:** `Idempotency-Key` on every `POST`/`DELETE`; stored with the job; a replay returns
-   the **same** job (409 on key/payload mismatch).
+4. **Async job surface:** an admitted slow job returns `202 { job, links }`; `GET /v1/jobs/{id}`
+   polls status/progress/events/result (F6 `job.status`). Job cancellation is deferred.
+5. **Idempotency:** require a UUID `Idempotency-Key` on authenticated REST `POST`/`PATCH`/`DELETE`
+   in this slice. F4 governs agent-stored replay and conflict behavior.
 6. **REST resources** (`vpspanel-api.md` §5): system, jobs, sites, deployments, databases, domains/dns,
    backups, firewall, ssh — each mapping to an existing agent verb. **No `/exec`, `/run`,
    `/command`, raw-config endpoint — ever.**
@@ -84,12 +91,11 @@ Also `00-foundations.md` F2–F4, F6, F11, F13.
   `unknown_verb` · 409 `conflict`/`interrupted`/idempotency-mismatch · 412 `precondition_failed` · 423
   `locked` · 429 `rate_limited` (+`Retry-After`) · 501 `unsupported` · 504 `deadline_exceeded` · 500
   `agent_error` · 503 agent down (`agent_unavailable`). Identical to the `HTTP` column of the F3 catalog in 00.
-- **Async body:** `202 { "job": {id,status,verb}, "links": {"self","job","events"} }`; `GET /v1/jobs/{id}`
-  returns `{status, progress, events[], result}` from `jobs` + `job_events` (02-data-model). A
-  show-once secret is fetched via the job `claim`, not the job body.
-- **Idempotency** is stored in the **agent `idempotency` table** keyed by `(token_id, Idempotency-Key)`
-  with a payload hash + 24h TTL (never in the stateless web tier). Same key+payload → same job; same
-  key+different payload → 409. Required on `POST`/`DELETE` (400 if missing).
+- **Async body:** `202 { "job": {id,status,verb}, "links": {"job"} }` after admission or replay.
+  `GET /v1/jobs/{id}` returns the job status, progress, events and any result from the agent.
+  Public claim transport is deferred.
+- **Idempotency:** F4 and 02 define the agent key and payload hash. The edge projects each
+  request into its canonical RPC operation and args, and forwards the UUID in the F2 envelope.
 - **Webhook HMAC (D1):** header `X-Hub-Signature-256: sha256=<hex>` over **`<timestamp> "." <raw body>`**
   (so the timestamp is authenticated), plus `X-Delivery-Timestamp`; replay window **5 min** + the
   `(hook_id, signature)` seen-set (`webhook_deliveries` table, 02) rejects replays; **raw body capped at
@@ -108,7 +114,8 @@ Also `00-foundations.md` F2–F4, F6, F11, F13.
 - Token hashing = argon2id (same params as login, F4 / phase-2 refs).
 - Idempotency-Key semantics (Stripe's model): same key + same payload → same result; same key +
   different payload → 409.
-- OpenAPI 3.1 request validation (`kin-openapi` or similar Go validator) — head to pick in the spec.
+- OpenAPI 3.1 request validation uses `kin-openapi v0.153.0`. The #66 tests exercise its
+  JSON Schema 2020-12 behavior through the live OpenAPI document.
 
 ## Verification (the gate)
 ```
@@ -132,7 +139,7 @@ Also `00-foundations.md` F2–F4, F6, F11, F13.
 - [ ] `/v1` default-deny router; build test rejects any auth-less route.
 - [ ] `npat_` tokens: create/shown-once/hashed/scoped/expiry/revoke; agent-side verify.
 - [ ] Scope enforcement incl. the excluded set needing MFA/automation grant; no shell/raw scope.
-- [ ] Every mutation → 202 + job; idempotency replay returns the same job; 409 on mismatch.
+- [ ] Admitted slow mutations → 202 + job; idempotency replay returns the same job; 409 on mismatch.
 - [ ] Deploy webhook: agent-side HMAC, uniform refusal, replay-protected, secret root-only.
 - [ ] Typed errors + rate limits + 503-on-agent-down; OpenAPI 3.1 is the validated source of truth.
 

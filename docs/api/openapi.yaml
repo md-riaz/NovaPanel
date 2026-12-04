@@ -1,0 +1,327 @@
+openapi: 3.1.0
+info:
+  title: NovaPanel public REST API
+  version: 1.0.0
+  description: |
+    Bearer-only jobs and sites. The agent authorizes each operation.
+    All responses use Cache-Control no-store.
+security:
+  - bearerAuth: []
+paths:
+  /v1/jobs:
+    get:
+      operationId: job.list
+      summary: List jobs
+      description: Requires system:read.
+      parameters:
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/JobState' }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - name: before
+          in: query
+          description: Cursor returned by the previous page.
+          schema: { $ref: '#/components/schemas/ID' }
+      responses:
+        '200':
+          description: Bounded page in descending job ID order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs]
+                properties:
+                  jobs: { type: array, items: { $ref: '#/components/schemas/Job' } }
+                  next: { $ref: '#/components/schemas/ID' }
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Throttled' }
+  /v1/jobs/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      operationId: job.status
+      summary: Get a job
+      description: Requires system:read or ownership of the job.
+      responses:
+        '200':
+          description: Job status, progress, events and optional result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JobDetail' }
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Throttled' }
+  /v1/sites:
+    get:
+      operationId: site.list
+      summary: List sites
+      description: Requires sites:read.
+      responses:
+        '200':
+          description: Existing site summaries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sites]
+                properties:
+                  sites: { type: array, items: { $ref: '#/components/schemas/Site' } }
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Throttled' }
+    post:
+      operationId: site.create
+      summary: Create a static or PHP site
+      description: Requires sites:write.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [type, primary_domain]
+              properties:
+                name: { type: string, minLength: 1 }
+                type: { type: string, enum: [static, php] }
+                primary_domain: { type: string, minLength: 1 }
+                php_version: { type: string, minLength: 1 }
+              if:
+                properties:
+                  type: { const: static }
+              then:
+                not: { required: [php_version] }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Throttled' }
+  /v1/sites/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      operationId: site.get
+      summary: Get a site
+      description: Requires sites:read.
+      responses:
+        '200':
+          description: Site, domains, redirects, certificate and PHP metadata.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SiteDetail' }
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Throttled' }
+    patch:
+      operationId: site.update
+      summary: Update site settings
+      description: Requires sites:write. An HSTS change also requires an owner and is forbidden for bearer callers. A PHP-version-only update admits a php.set job.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              anyOf:
+                - required: [primary_domain_id]
+                - required: [php_version]
+                - required: [force_https]
+                - required: [hsts_max_age]
+                - required: [maintenance]
+              properties:
+                site_id:
+                  $ref: '#/components/schemas/ID'
+                  description: If supplied, must match the path ID.
+                primary_domain_id: { $ref: '#/components/schemas/ID' }
+                php_version: { type: string, minLength: 1 }
+                force_https: { type: boolean }
+                hsts_max_age: { type: integer, minimum: 0, maximum: 9223372036854775807 }
+                maintenance: { type: boolean }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Throttled' }
+    delete:
+      operationId: site.delete
+      summary: Delete a site
+      description: Requires sites:write and an automation grant.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                site_id:
+                  $ref: '#/components/schemas/ID'
+                  description: If supplied, must match the path ID.
+                purge_files: { type: boolean, default: false }
+                purge_databases:
+                  type: boolean
+                  default: false
+                  description: Required when the site has attached databases.
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Throttled' }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: npat }
+  parameters:
+    ID:
+      name: id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/ID' }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: UUID. Replays of the same operation return the same job for 24 hours.
+      schema:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+  responses:
+    Accepted:
+      description: The agent admitted the slow job, or replayed a prior admission.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [job, links]
+            properties:
+              job: { $ref: '#/components/schemas/Job' }
+              links:
+                type: object
+                required: [job]
+                properties:
+                  job: { type: string, format: uri-reference }
+    Error:
+      description: |
+        F3 statuses and codes
+        400 bad_request or invalid_argument
+        401 unauthenticated
+        403 forbidden
+        404 not_found or unknown_verb
+        409 conflict or interrupted
+        412 precondition_failed
+        423 locked
+        500 agent_error
+        501 unsupported
+        503 agent_unavailable
+        504 deadline_exceeded
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Throttled:
+      description: Request budget exhausted.
+      headers:
+        Retry-After:
+          required: true
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    ID:
+      type: string
+      pattern: '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    JobState: { type: string, enum: [queued, running, succeeded, failed] }
+    Job:
+      type: object
+      required: [id, verb, status]
+      properties:
+        id: { $ref: '#/components/schemas/ID' }
+        verb: { type: string }
+        status: { $ref: '#/components/schemas/JobState' }
+    JobDetail:
+      allOf:
+        - $ref: '#/components/schemas/Job'
+        - type: object
+          required: [step, progress, events]
+          properties:
+            step: { type: string }
+            progress: { type: number }
+            code: { type: string }
+            error: { type: string }
+            result: {}
+            events:
+              type: array
+              items:
+                type: object
+                required: [ts, msg]
+                properties:
+                  ts: { type: integer, description: Unix milliseconds }
+                  msg: { type: string }
+    Site:
+      type: object
+      required: [id, name, type, primary_domain, status, php_version]
+      properties:
+        id: { $ref: '#/components/schemas/ID' }
+        name: { type: string }
+        type: { type: string, enum: [static, php, wordpress] }
+        primary_domain: { type: string }
+        status: { type: string }
+        php_version: { type: [string, 'null'] }
+    SiteDetail:
+      type: object
+      required: [site, domains, redirects, cert, php_limits]
+      properties:
+        site: { $ref: '#/components/schemas/Site' }
+        wordpress_database_id: { $ref: '#/components/schemas/ID' }
+        domains:
+          type: array
+          items:
+            type: object
+            required: [id, fqdn, is_primary, cert_state, cert_staging, not_after]
+            properties:
+              id: { $ref: '#/components/schemas/ID' }
+              fqdn: { type: string }
+              is_primary: { type: boolean }
+              cert_state: { type: string }
+              cert_staging: { type: boolean }
+              not_after: { type: [integer, 'null'], description: Unix milliseconds }
+        redirects:
+          type: array
+          items:
+            type: object
+            required: [id, source, target, code]
+            properties:
+              id: { $ref: '#/components/schemas/ID' }
+              source: { type: string }
+              target: { type: string }
+              code: { type: integer }
+        cert:
+          type: object
+          required: [state, not_after]
+          properties:
+            state: { type: string }
+            not_after: { type: [integer, 'null'], description: Unix milliseconds }
+        php_limits:
+          type: [object, 'null']
+          required: [memory_mb, upload_mb, max_exec_sec]
+          properties:
+            memory_mb: { type: integer }
+            upload_mb: { type: integer }
+            max_exec_sec: { type: integer }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code:
+              type: string
+              enum: [bad_request, invalid_argument, unauthenticated, forbidden, not_found, unknown_verb,
+                     conflict, interrupted, precondition_failed, locked, rate_limited, agent_error,
+                     unsupported, agent_unavailable, deadline_exceeded]
+            message: { type: string }
+            details: { type: object }

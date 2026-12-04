@@ -227,10 +227,13 @@ mfa_at}` where `kind ∈ {anon, user, token}`.
   owns the compare, the agent owns the token's value and storage.
 - **Timeouts:** idle **10 min**, absolute **12 h** (high-value panel), both enforced agent-side from
   `last_seen`/`created`; revocation = row delete. *(Supersedes any earlier "30 min" default.)*
-- **Idempotency** for the public API lives in an agent `idempotency` table keyed by
-  `sha256(token_id,key) → job_id|result` with a payload hash and a TTL — never in the stateless web
-  tier (B-D5). An `Idempotency-Key` HTTP header becomes the optional `idempotency_key` request field
-  (F2); the agent stores the job (async) or the result (sync).
+- **Slow-verb idempotency** lives in the agent (B-D5). The dispatcher takes the principal from
+  authenticated job metadata and uses `sha256(principal || NUL || key)` as the lookup key and
+  `sha256(verb || NUL || args_json)` as the payload hash. A matching entry returns the existing
+  job for 24 hours, subject to F19 for claim material. A different payload under the same key
+  returns `conflict`. Public REST mutations in Phase 8 #66 require a UUID and pass it in the
+  existing F2 `idempotency_key` field with stable, projected RPC args. Synchronous result replay
+  requires a separate contract and has no public caller in this slice.
 - **Local root (`novapanelctl`) caller** is **not** a `sessions` row (root has no `users` row): the
   peer gate (F1) grants a uid-0 peer an **in-memory synthetic `Caller{Role:"owner", Actor:"root@local",
   MFAat:now, Scopes:all}`**; nothing is persisted. Internal verbs (F13) are likewise authorized by the

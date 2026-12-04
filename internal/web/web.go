@@ -78,6 +78,11 @@ func New(o Options) (http.Handler, error) {
 	}
 	s := &server{options: o, origin: "https://" + u.Host, limiter: transportLimiter{buckets: make(map[[32]byte]transportBucket), rps: float64(o.RateLimitRPS), burst: float64(o.RateLimitBurst)}}
 	r := chi.NewRouter()
+	rest, err := newREST(o)
+	if err != nil {
+		return nil, fmt.Errorf("open public API: %w", err)
+	}
+	r.Mount("/v1", rest)
 	assets, _ := fs.Sub(files, "assets")
 	r.HandleFunc("/assets/*", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {

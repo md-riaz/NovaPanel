@@ -1,6 +1,6 @@
 # Phase 8 API foundation and rulings for #66
 
-The work starts at main `11bb4e5012562c9f6372b18cc4bf17e4b24dc090` (Phase 7 DNS-01 code, fixtures and real Pebble acceptance). Public external staging remains open in #65 for release acceptance.
+The verifier foundation started at main `11bb4e5012562c9f6372b18cc4bf17e4b24dc090` (Phase 7 DNS-01 code, fixtures and real Pebble acceptance). The REST core starts from merged #181 at `3124571c18150ca3099d62c5510b83a581eb6603`. Public external staging remains open in #65 for release acceptance.
 
 ## What main already provides
 
@@ -51,6 +51,8 @@ Paths below are relative to `/v1`. Every path and method comes from [API design 
 
 ## Rulings to close before building the adapters
 
+The proposals in this section predate the #66 ruling below. They remain background for later slices.
+
 ### REST execution and representation
 
 1. **Contradiction in execution class.** Phase 8 deliverables 4–5 and API design §1/§5 promise jobs for every mutation. Canonical 01 limits this to slow verbs and 03 already defines synchronous shapes including `sshkey.add` and `job.cancel`. Pin 202 + job for slow verbs and 200 + typed result for ordinary synchronous mutations. Keep the webhook's fixed 202 as its own case. Prefer deferring all synchronous writes except those needed for the firewall deadman until a concrete atomic result/replay contract is written. If shipping a sync write, persist the sanitized committed result and key in the same agent transaction as the mutation where possible. Existing multi-store mutations need a per-operation ruling. Keep show-once token and hook creation out of generic result caching.
@@ -67,3 +69,57 @@ Paths below are relative to `/v1`. Every path and method comes from [API design 
 ### OpenAPI 3.1
 
 Approve a pinned validator after a compatibility test against the actual schema dialect. Phase 8's External refs leaves the choice open. Keep one hand-maintained local OpenAPI file, load and validate it at startup, and have CI compare its method/path/operation set with the explicit route table. Include schema tests for bodies, path and query parameters, header requirements and typed invalid-request errors. Limit schema validation to the fixed HTTP surface, leaving typed RPC validation authoritative. Webhook transport and schema failures must use the same uniform response as agent refusals. The raw bytes must survive any schema validation unchanged.
+
+## #66 bearer REST core ruling
+
+| Route | Fixed RPC | Agent authority |
+|---|---|---|
+| `GET /v1/jobs` | `job.list` | `system:read` |
+| `GET /v1/jobs/{id}` | `job.status` | `system:read` or job owner (F4) |
+| `GET /v1/sites` | `site.list` | `sites:read` |
+| `GET /v1/sites/{id}` | `site.get` | `sites:read` |
+| `POST /v1/sites` | `site.create` | `sites:write` |
+| `PATCH /v1/sites/{id}` | `site.update` | `sites:write`; existing owner check for HSTS |
+| `DELETE /v1/sites/{id}` | `site.delete` | `sites:write` plus automation for the MFA gate |
+
+- Every binding declares bearer auth explicitly. Cookies are ignored. Unknown methods and paths
+  receive typed `not_found` without reaching RPC. A syntactically valid PAT enters a global
+  pre-verification bucket with four times the F16 rate and burst, and at most four verifications
+  in flight. Successful verification uses the stable token ULID for the per-token F16 bucket with
+  a 4,096-entry cap and reclaim of fully refilled buckets. Both limits use elapsed time and return
+  `rate_limited` with `Retry-After: 1`. No client-supplied token ID or forwarded address selects a
+  bucket. The original bearer goes back as `session` for each resource RPC. The web process keeps
+  no bearer or authorization verdict between requests.
+- Write schemas use the 03 field names. Create accepts static and PHP types. Path IDs bind
+  `site_id` or `id` as appropriate. PATCH and DELETE accept a matching `site_id` in the body and
+  reject a mismatch. DELETE defaults both purge flags to false. The adapter uses only
+  `site.update` for PATCH; PHP-version-only requests may return the canonical delegated `php.set`
+  job. Mismatched inputs, unknown fields, duplicate object keys, repeated query parameters and
+  malformed UUID headers receive typed `bad_request`.
+- F4 and 02 describe the existing agent replay namespace, payload digest, 24-hour TTL and conflict.
+  The web tier lowercases UUID text, projects a JSON object with stable field ordering, and
+  normalizes explicit false DELETE defaults to omission. Only an admitted slow-job reply or its
+  replay produces 202. Only the job poll link is sent. The generic F19 reservation data returned
+  by the existing queue is discarded at the HTTP boundary. WordPress and other secret-bearing
+  creation wait for the no-store claim contract.
+- Job lists use the bounded F6 `limit/before` cursor (default 50, maximum 200). The HTTP
+  `status=succeeded` filter selects agent `state=done`. Job output maps `done` to `succeeded`
+  and exposes `queued`, `running` and `failed` directly. Lists return job summaries and an
+  optional `next`. Detail adds step, progress, events and optional public result/error code.
+  F3 governs refusals. Socket and transport errors return sanitized `503 agent_unavailable`.
+- No new lifecycle authority is introduced. Ownership and durable site identity stay in the agent.
+  F6/F7 govern replay and ensure-state, and the Phase 3/4 site rules retain execution-time locks,
+  validated updates and identity-bound deletion with the two independent purge flags. Create
+  mints no public secret in this slice. No store, job, lock, or verb attribute changes in 01 or
+  03 are needed. The 02 SQL comments and F4 prose now reflect the existing slow-job replay code.
+
+The compatibility probe exercised `kin-openapi v0.153.0` with a nullable type union, numeric
+`exclusiveMinimum`, `const` and `unevaluatedProperties` through the 3.1 request validator before
+pinning it. The embedded [OpenAPI document](api/openapi.yaml) validates at startup.
+`go test ./internal/web -run TestREST` checks route/schema parity, missing auth markers, fixed RPC
+targets, typed validation, cookie rejection, stable verified-ID buckets, the pre-authentication
+budget, sanitized dial and RPC failures, and the real agent's scope, MFA, owner polling,
+revocation between RPCs, replay and 409 paths. The Linux Go gates run on the draft PR.
+
+Job cancel, cookie auth, synchronous mutations, public claim handling, WordPress creation,
+other resources and webhook delivery remain subsequent slices.
