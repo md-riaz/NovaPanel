@@ -25,6 +25,11 @@ Evaluate each relevant native facility against the pinned docs and release tests
 
 Browser routes use session and CSRF; REST uses scoped bearer credentials; provider webhooks use their own signature middleware. All invoke the same application services. Return stable job IDs and safe user-facing progress. Keep debug or executor output and secret values out of HTTP errors, public logs, browser history and audit metadata.
 
+## Two release-specific integration checks
+
+- **API prefix:** use `Routes.APIPrefix = "/v1"` and register relative resource paths with native API route registration; do not accidentally expose only `/api/v1`. If a browser integration actually needs cross-origin API calls, explicitly enumerate the permitted origins and paths separately. See [API routing](references/laravel-go/upstream/docs/routing.md#api-routes).
+- **Durable admission:** in v0.2.0, [native queue dispatch inside a DB transaction](references/laravel-go/upstream/docs/queues.md#jobs-and-database-transactions) supplies an ID before the queue push, which runs after commit and can fail without rolling back admission. Commit a stable operation record and public idempotency mapping together; ensure it can become runnable after a restart even if the first push failed. A durable outbox/reconciler that dispatches a native typed job keyed by the public operation ID is one candidate; native facilities that prove the same guarantee are welcome. Test injected post-commit push failure, restart plus recovery, replay returning the original public ID, and duplicate queue delivery producing no duplicate host effect.
+
 ## Delivery order and gates
 
 1. **Shell:** pin Go, Laravel Go, frontend dependencies and lockfiles. Create the first-party package registration and native routes. Build local assets; serve pages and health without Redis or Node at runtime. Test cookie/CSRF/rotation/logout and bearer policies. No production deploy.
