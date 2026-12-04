@@ -1,0 +1,8 @@
+# Official Laravel Go: offline reference
+
+Start at the local [complete documentation index](upstream/docs/documentation.md), or jump to [Installation](upstream/docs/installation.md), [Packages](upstream/docs/packages.md), [Routing](upstream/docs/routing.md), [Views](upstream/docs/views.md), [Authorization](upstream/docs/authorization.md), and [Queues](upstream/docs/queues.md). Open these as plain Markdown in a checkout; no website, package install or network request is required to read them.
+
+- **Latest docs snapshot checked 2026-12-04:** official [laravel/go-framework](https://github.com/laravel/go-framework/tree/6dbed7415593d86cc240b42dc82d0317b0ffc904/docs), `0.x` at commit `6dbed7415593d86cc240b42dc82d0317b0ffc904`. Includes every file from upstream `docs/`: 70 Markdown files and 2 images.
+- **Latest tagged application baseline checked the same day:** [v0.2.0](https://github.com/laravel/go-framework/tree/v0.2.0) at commit `1e08ef38b3d1d36472d5587814714397d28b703c`. The offline snapshot differs from that tag in the documentation index and one newly added upgrading page. Verify any future docs drift against the version actually pinned by the application. Laravel Go is beta.
+- **License:** upstream [MIT copyright and license](upstream/LICENSE.md), applies to upstream work copied here. Site chrome, deploy services, external URLs and dependencies referenced by the docs are intentionally not mirrored.
+- **Update process:** verify upstream tag and current docs commit via Git; copy that commit's `docs/` tree and license byte for byte; remove stale files; check local links and assets, then update pins and inventory in this file. Keep the upstream tree unedited, and put NovaPanel-specific notes outside it.
