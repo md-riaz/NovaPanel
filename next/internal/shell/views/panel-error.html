@@ -10,7 +10,7 @@
   <main class="mx-auto max-w-lg px-4 py-12 sm:px-8">
     <div class="panel space-y-3 p-6">
       <h1 class="text-2xl font-semibold">{{.Title}}</h1>
-      {{if eq .Status 401}}<p>Sign-in is unavailable in this release.</p>
+      {{if eq .Status 401}}<p>Sign in to continue.</p>
       {{else if eq .Status 419}}<p>Open the form again to get a fresh session token.</p>
       {{else if ne .Message .Title}}<p>{{.Message}}</p>{{end}}
     </div>

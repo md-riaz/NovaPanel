@@ -1,0 +1,10 @@
+{{template "layout" .}}
+{{define "title"}}Jobs{{end}}
+{{define "content"}}
+<h1 class="mb-6 text-3xl font-semibold">Jobs</h1>
+<ul class="space-y-3" aria-label="Jobs">
+  {{range .}}<li class="panel flex flex-wrap items-center justify-between gap-3 p-5">
+    <a class="underline" href="/jobs/{{.ID}}">{{.Kind}} · {{.CreatedAt.Format "2006-01-02 15:04 UTC"}}</a><span class="status">{{.Status}}</span>
+  </li>{{else}}<li class="panel p-5">Site operations appear here when submitted.</li>{{end}}
+</ul>
+{{end}}

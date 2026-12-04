@@ -19,20 +19,19 @@
         <span class="grid size-8 place-items-center rounded-lg bg-teal-300 text-slate-950" aria-hidden="true">N</span>
         NovaPanel
       </a>
+      {{if shared "signedIn"}}
       <button type="button" hidden class="button nav-trigger" x-ref="trigger" x-on:click="toggle"
         x-bind:aria-expanded="expanded" aria-controls="panel-navigation">Menu</button>
       <nav id="panel-navigation" aria-label="Panel" x-bind:class="navClass" class="panel-navigation">
         {{range shared "navigation"}}
         <a href="{{.Href}}" class="nav-link" {{if .Active}}aria-current="page"{{end}}>{{.Label}}</a>
         {{end}}
+        <a href="/jobs" class="nav-link">Jobs</a>
+        <form method="post" action="/logout">{{csrfField}}<button type="submit" class="nav-link">Sign out</button></form>
       </nav>
+      {{end}}
     </div>
   </header>
-  {{if shared "preview"}}
-  <div class="border-b border-teal-200 bg-teal-50 text-teal-950">
-    <p class="mx-auto max-w-6xl px-4 py-2 text-sm sm:px-8"><strong>Development preview.</strong> Sample sites and jobs only.</p>
-  </div>
-  {{end}}
   <main id="main" tabindex="-1" class="mx-auto max-w-6xl px-4 py-7 sm:px-8 sm:py-10">
     {{block "content" .}}{{end}}
   </main>

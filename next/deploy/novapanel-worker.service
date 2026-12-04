@@ -1,0 +1,25 @@
+[Unit]
+Description=NovaPanel job worker
+After=network.target novapanel-runtime.service
+Requires=novapanel-runtime.service
+
+[Service]
+User=novapanel-worker
+Group=novapanel-app
+SupplementaryGroups=novapanel-worker
+EnvironmentFile=/etc/novapanel/novapanel.env
+WorkingDirectory=/var/lib/novapanel/app
+ExecStart=/opt/novapanel/current/novapanel worker
+Restart=on-failure
+TimeoutStopSec=120
+UMask=0007
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/novapanel/app
+MemoryMax=512M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

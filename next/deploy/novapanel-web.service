@@ -1,0 +1,22 @@
+[Unit]
+Description=NovaPanel dashboard and API
+After=network.target
+
+[Service]
+User=novapanel-web
+Group=novapanel-app
+EnvironmentFile=/etc/novapanel/novapanel.env
+WorkingDirectory=/var/lib/novapanel/app
+ExecStart=/opt/novapanel/current/novapanel serve
+Restart=on-failure
+UMask=0007
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/novapanel/app
+MemoryMax=512M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

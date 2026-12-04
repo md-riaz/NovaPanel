@@ -1,0 +1,22 @@
+{{template "layout" .}}
+
+{{define "title"}}Sign in{{end}}
+
+{{define "content"}}
+<section class="panel mx-auto max-w-md space-y-5 p-5 sm:p-6" aria-labelledby="sign-in-title">
+  <h1 id="sign-in-title" class="text-2xl font-semibold">Sign in to NovaPanel</h1>
+  {{if .}}<p role="alert" class="text-red-700">The email or password is incorrect.</p>{{end}}
+  <form action="/login" method="post" class="space-y-4">
+    {{csrfField}}
+    <div>
+      <label for="email" class="mb-1 block font-medium">Email</label>
+      <input id="email" name="email" type="email" autocomplete="username" maxlength="254" required class="field w-full">
+    </div>
+    <div>
+      <label for="password" class="mb-1 block font-medium">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required class="field w-full">
+    </div>
+    <button class="button button-primary" type="submit">Sign in</button>
+  </form>
+</section>
+{{end}}

@@ -1,0 +1,18 @@
+{{template "layout" .}}
+{{define "title"}}Job status{{end}}
+{{define "content"}}
+<header class="mb-6 space-y-3"><a class="button" href="/jobs">All jobs</a><h1 class="text-3xl font-semibold">Job status</h1></header>
+{{template "job-status" .}}
+{{end}}
+{{define "job-status"}}
+<section id="job-status" class="panel space-y-4 p-5" aria-live="polite">
+  <h2 class="text-xl font-semibold">{{.Kind}}</h2>
+  <p class="break-all"><span class="status">{{.Status}}</span> · {{.ID}}</p>
+  {{with .Message}}<p>{{.}}</p>{{end}}
+  {{with .Output}}<pre class="whitespace-pre-wrap break-all rounded-lg bg-slate-100 p-4 text-sm">{{.}}</pre>{{end}}
+  <div class="flex flex-wrap gap-2">
+    <a class="button" href="/sites/{{.SiteID}}">View site</a>
+    {{if eq .Status "queued"}}<a class="button" href="/jobs/{{.ID}}" hx-get="/jobs/{{.ID}}" hx-target="#job-status" hx-swap="outerHTML">Refresh status</a>{{end}}
+  </div>
+</section>
+{{end}}

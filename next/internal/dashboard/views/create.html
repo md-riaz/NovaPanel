@@ -1,0 +1,34 @@
+{{template "layout" .}}
+{{define "title"}}Create site{{end}}
+{{define "content"}}
+<header class="mb-6 space-y-3"><a href="/sites" class="button">All sites</a><h1 class="text-3xl font-semibold">Create site</h1></header>
+{{if .Reviewed}}
+<section class="panel max-w-xl space-y-4 p-5" aria-labelledby="review-title">
+  <h2 id="review-title" class="text-xl font-semibold">Review site</h2>
+  <p class="break-all">{{.Domain}} · {{if eq .Workload "php"}}PHP 8.3{{else}}Static / HTML{{end}}</p>
+  <p class="muted">Creating this site queues a provisioning job. You can publish files once the job succeeds.</p>
+  <form method="post" action="/sites">
+    {{csrfField}}
+    <input type="hidden" name="domain" value="{{.Domain}}">
+    <input type="hidden" name="workload" value="{{.Workload}}">
+    <input type="hidden" name="key" value="{{.Key}}">
+    <button class="button button-primary">Create site</button>
+  </form>
+  <a class="button" href="#site-settings">Edit settings</a>
+</section>
+{{end}}
+{{with .Error}}<p role="alert" class="panel p-4">{{.}}</p>{{end}}
+<form class="panel mt-4 max-w-xl space-y-4 p-5" method="post" action="/sites/review" aria-labelledby="site-settings">
+  {{csrfField}}
+  <h2 id="site-settings" tabindex="-1" class="text-xl font-semibold">Site settings</h2>
+  <input type="hidden" name="key" value="{{.Key}}">
+  <fieldset class="space-y-2">
+    <legend class="font-medium">What do you want to run?</legend>
+    <label class="block rounded-lg border border-slate-300 p-3"><input type="radio" name="workload" value="static" required {{if eq .Workload "static"}}checked{{end}}> Static / HTML</label>
+    <label class="block rounded-lg border border-slate-300 p-3"><input type="radio" name="workload" value="php" required {{if eq .Workload "php"}}checked{{end}}> PHP 8.3</label>
+  </fieldset>
+  <label class="block font-medium" for="create-domain">Domain</label>
+  <input class="field w-full" id="create-domain" name="domain" value="{{.Domain}}" maxlength="253" required autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="example.com">
+  <button class="button button-primary">Review site</button>
+</form>
+{{end}}

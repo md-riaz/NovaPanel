@@ -1,0 +1,66 @@
+{{template "layout" .}}
+{{define "title"}}{{.Site.Domain}}{{end}}
+{{define "content"}}
+<div class="space-y-6">
+<header class="space-y-3">
+  <a class="button" href="/sites">All sites</a>
+  <h1 class="break-all text-3xl font-semibold">{{.Site.Domain}}</h1>
+  <p>{{if eq .Site.Workload "php"}}PHP 8.3{{else}}Static / HTML{{end}} · <span class="status">{{.Site.Status}}</span></p>
+</header>
+<div class="grid gap-4 sm:grid-cols-2">
+  <section class="panel space-y-3 p-5" aria-labelledby="domain-title">
+    <h2 id="domain-title" class="text-lg font-semibold">Domain and HTTPS</h2>
+    <dl class="grid grid-cols-2 gap-2"><dt>DNS</dt><dd>{{.Site.DNS}}</dd><dt>HTTPS</dt><dd>{{.Site.TLS}}</dd></dl>
+    {{if eq .Site.Status "active"}}
+    <p class="muted">Point your DNS records at this server, then verify DNS before requesting a certificate.</p>
+    <form class="flex flex-wrap gap-2" method="post">{{csrfField}}<input name="key" type="hidden" value="{{.Key}}">
+      <button class="button" formaction="/sites/{{.Site.ID}}/dns">Check DNS</button>
+      {{if eq .Site.TLS "active"}}<button class="button" formaction="/sites/{{.Site.ID}}/renew">Renew HTTPS</button>
+      {{else}}<button class="button" formaction="/sites/{{.Site.ID}}/issue">Issue HTTPS</button>{{end}}
+    </form>
+    <details><summary class="cursor-pointer font-medium">Change domain</summary>
+      <form class="mt-3 space-y-3" method="post" action="/sites/{{.Site.ID}}/domain">{{csrfField}}<input name="key" type="hidden" value="{{.Key}}">
+        <label class="block" for="new-domain">New domain</label><input class="field w-full" id="new-domain" name="domain" maxlength="253" required>
+        <button class="button">Queue domain change</button>
+      </form>
+    </details>
+    {{end}}
+  </section>
+  <section class="panel space-y-3 p-5" aria-labelledby="site-job">
+    <h2 id="site-job" class="text-lg font-semibold">Latest job</h2>
+    {{with .Site.LatestJobID}}<a class="button" href="/jobs/{{.}}">View latest job</a>{{else}}<p>No jobs yet.</p>{{end}}
+    {{if eq .Site.Status "active"}}<p class="muted">Publish a file to update the site or check DNS to prepare HTTPS.</p>{{else}}<p class="muted">Check provisioning progress before publishing files.</p>{{end}}
+    {{range .Jobs}}<p><a class="underline" href="/jobs/{{.ID}}">{{.Kind}} · {{.Status}}</a></p>{{end}}
+  </section>
+</div>
+{{if eq .Site.Status "active"}}
+<section class="panel space-y-4 p-5" aria-labelledby="publish-title">
+  <h2 id="publish-title" class="text-lg font-semibold">Publish a file</h2>
+  <form class="space-y-3" method="post" action="/sites/{{.Site.ID}}/publish">{{csrfField}}
+    <input name="key" type="hidden" value="{{.Key}}">
+    <label class="block" for="file-path">Site-relative path</label><input class="field w-full" id="file-path" name="path" maxlength="240" required placeholder="index.html">
+    <label class="block" for="file-content">File contents</label><textarea class="field min-h-28 w-full" id="file-content" name="content"></textarea>
+    <button class="button button-primary">Queue publication</button>
+  </form>
+</section>
+<section class="panel space-y-4 p-5" aria-labelledby="operations-title">
+  <h2 id="operations-title" class="text-lg font-semibold">Backups and logs</h2>
+  <form class="flex flex-wrap gap-2" method="post">{{csrfField}}<input name="key" type="hidden" value="{{.Key}}">
+    <button class="button" formaction="/sites/{{.Site.ID}}/backup">Back up site files</button>
+    <button class="button" formaction="/sites/{{.Site.ID}}/logs">Collect recent logs</button>
+  </form>
+  <p class="muted">Backups include published site files. Restore replaces the live release.</p>
+  {{range .Jobs}}{{if and (eq .Kind "backup_site") (eq .Status "succeeded")}}
+  <form method="post" action="/sites/{{$.Site.ID}}/restore">{{csrfField}}<input name="key" type="hidden" value="{{$.Key}}:{{.ID}}"><input name="backup" type="hidden" value="{{.ID}}"><button class="button">Restore backup {{.CreatedAt.Format "2006-01-02 15:04 UTC"}}</button></form>
+  {{end}}{{end}}
+</section>
+{{end}}
+<details class="panel p-5"><summary class="cursor-pointer font-medium">Remove site</summary>
+  <form class="mt-3 space-y-3" method="post" action="/sites/{{.Site.ID}}/remove">{{csrfField}}<input name="key" type="hidden" value="{{.Key}}">
+    <p>Removal stops serving the site and removes its live files. Backups and job history are retained. Restore requires an existing site.</p>
+    <label class="block"><input type="checkbox" name="confirm" value="remove" required> I want to remove the live site and its files.</label>
+    <button class="button">Queue removal</button>
+  </form>
+</details>
+</div>
+{{end}}

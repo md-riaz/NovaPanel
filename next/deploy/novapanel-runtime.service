@@ -1,0 +1,21 @@
+[Unit]
+Description=NovaPanel privileged local site executor
+After=network-online.target nginx.service php8.3-fpm.service
+Wants=network-online.target
+Requires=nginx.service php8.3-fpm.service
+
+[Service]
+EnvironmentFile=/etc/novapanel/novapanel.env
+WorkingDirectory=/var/lib/novapanel/runtime
+RuntimeDirectory=novapanel-runtime
+RuntimeDirectoryMode=0750
+ExecStart=/opt/novapanel/current/novapanel executor
+Restart=on-failure
+TimeoutStopSec=120
+UMask=0022
+ProtectHome=yes
+MemoryMax=512M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

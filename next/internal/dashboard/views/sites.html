@@ -1,0 +1,22 @@
+{{template "layout" .}}
+{{define "title"}}Sites{{end}}
+{{define "content"}}
+<header class="mb-6 flex flex-wrap items-center justify-between gap-4">
+  <h1 class="text-3xl font-semibold">Sites</h1>
+  <a href="/sites/create" class="button button-primary">Create site</a>
+</header>
+<ul class="space-y-3" aria-label="Sites">
+  {{range .}}
+  <li class="panel flex flex-wrap items-center justify-between gap-4 p-5">
+    <div class="min-w-0">
+      <h2 class="break-all text-lg font-semibold">{{.Domain}}</h2>
+      <p class="muted">{{if eq .Workload "php"}}PHP 8.3{{else}}Static / HTML{{end}}</p>
+    </div>
+    <span class="status">{{.Status}}</span>
+    <a href="/sites/{{.ID}}" class="button" aria-label="Manage {{.Domain}}">Manage</a>
+  </li>
+  {{else}}
+  <li class="panel p-5">Create your first Static or PHP site.</li>
+  {{end}}
+</ul>
+{{end}}

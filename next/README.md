@@ -1,69 +1,56 @@
-# NovaPanel Next
+# NovaPanel Next Starter Panel
 
-This foundation provides a loopback development preview of the Sites and Jobs workflows. The regular binary serves liveness and keeps the Sites and Jobs routes closed until sign-in is implemented. See the [Next architecture](../docs/next/architecture.md) and [issue #183](https://github.com/md-riaz/NovaPanel/issues/183).
+NovaPanel manages Static/HTML and PHP 8.3 sites on a single VPS. The panel application and background worker run as separate unprivileged users. A local executor owns managed host effects. The public site listener is Nginx, and each PHP site has a private PHP-FPM socket.
 
-## Build and run
+- [Ubuntu 24.04 installation, reinstall, upgrades and rollback](INSTALL.md)
+- [Next Sites and Jobs OpenAPI](openapi.yaml)
+- [Architecture and local security boundary](../docs/next/architecture.md)
 
-Run these commands from a checkout with Go 1.27.4 and the Node version in [.node-version](.node-version). Run the executable as an unprivileged user. Node and npm are build-time tools. The binary embeds the compiled assets and templates.
+## Build
+
+Use Go 1.27.4 and Node 24.13.0 with the committed locks. The binary embeds CSS, HTMX, Alpine CSP, and the Go templates. Node runs only during the build.
 
 ```sh
 cd next
 npm ci
 npm run build
-go build -o bin/novapanel ./cmd/novapanel
-go build -tags preview -o bin/novapanel-preview ./cmd/novapanel
+go test -mod=readonly ./...
+go vet -mod=readonly ./...
+go build -mod=readonly -o bin/novapanel ./cmd/novapanel
 ```
 
-On Windows, add `.exe` to both output names and use `npm.cmd` in PowerShell if script execution is restricted.
+On Windows, use `npm.cmd` if PowerShell resolves npm to a blocked script. Use `bin/novapanel.exe` for the output. The Windows build can exercise the control plane with a real SQLite database. The privileged executor requires Linux.
 
-Generate a local app key once and set the URL to the address you will open. Keep the generated key private. Choose a separate key for any other instance.
+## Local control-plane check
+
+From `next/`, run the following as an unprivileged user with a private, disposable state directory. Keep the generated key private, preserve it when restarting, and use a fresh password supplied through the local console.
 
 ```sh
-export APP_KEY="$(./bin/novapanel key:generate --show)"
+mkdir -p storage
+export PANEL_DB_PATH="$PWD/storage/panel.sqlite"
 export APP_URL=http://127.0.0.1:8183
-./bin/novapanel
+export APP_KEY="$(./bin/novapanel key:generate --show)"
+./bin/novapanel migrate --force
+./bin/novapanel owner:bootstrap owner@example.test
+./bin/novapanel serve
 ```
 
-For the development preview, stop the regular process, then start `./bin/novapanel-preview -preview` with the same environment. The preview flag works only in a preview build and with a loopback IP bind. Open [http://127.0.0.1:8183/sites](http://127.0.0.1:8183/sites). The create form validates and reviews inputs. It does not provision a site, save a record, or dispatch a job.
+Open [http://127.0.0.1:8183](http://127.0.0.1:8183). This checks the regular dashboard and authentication. Jobs need the Linux worker and executor to affect sites. Follow the installer or disposable Docker lab instructions to start those components.
 
-In PowerShell, set the variables with `$env:APP_KEY = (& .\bin\novapanel.exe key:generate --show).Trim()` and `$env:APP_URL = 'http://127.0.0.1:8183'`.
+The dashboard listener accepts only loopback connections. For remote administration, use a private tunnel or an explicitly configured HTTPS reverse proxy, and set `APP_URL` to its HTTPS origin so session cookies are Secure. Site publication handles untrusted user files. Keep the panel state and executor socket out of every site root.
 
-## HTTP boundary
+## Framework reuse
 
-- `GET /up` is Laravel Go's process liveness check. `GET /` redirects to Sites.
-- Sites and Jobs own their browser routes. In the regular build, reads and writes with a valid CSRF token return `401`. The browser stack rejects writes with a missing or invalid token with `419`, including same-origin requests.
-- Laravel Go reserves `/v1` for JSON, including the JSON `404` fallback. This milestone serves no versioned resources. Session sign-in, bearer tokens, and scoped access are deferred. Cross-origin access is disabled.
-
-```sh
-go test ./...
-go test -tags preview ./...
-go vet ./...
-go vet -tags preview ./...
-./bin/novapanel route:list --middleware
-curl -i http://127.0.0.1:8183/up
-curl -i http://127.0.0.1:8183/sites
-curl -i http://127.0.0.1:8183/v1/sites
-curl -i -X POST -H 'Sec-Fetch-Site: same-origin' http://127.0.0.1:8183/sites/create
-curl -i -H 'Sec-Fetch-Site: same-origin' -d '_token=invalid' http://127.0.0.1:8183/sites/create
-./bin/novapanel -preview
-```
-
-In Windows PowerShell, use `curl.exe` for the HTTP checks.
-
-Expect `200`, `401`, a JSON `404`, two `419` responses, and startup refusal for the last command. The Go tests also register an Inventory package to exercise native route registration and shell navigation without Sites or Jobs changes.
-
-## Framework reuse ledger
-
-| Area | Laravel Go v0.2.0 | NovaPanel Next |
+| Area | Laravel Go v0.2.0 | NovaPanel |
 | --- | --- | --- |
-| App and HTTP | App lifecycle, config, native package registration, web and API route groups, path binding, form validation, liveness, request logs, HTTP tests | Composition, navigation links, workload input rules, and public response semantics |
-| Views and browser security | Embedded namespaced Go templates and assets, fragment responses, encrypted cookie sessions, CSRF fields and validation | HTMX behavior, Alpine CSP local state, CSP and no-store headers. A middleware adapter forces token validation because native CSRF otherwise accepts same-origin requests from their fetch metadata. HTTP tests cover missing, invalid, and valid tokens. |
-| Authentication and policies | Session and request guards, and gates and policies, are available | No identity provider or token issuance in this slice. The signed-out boundary denies all protected access. Next owns account bootstrap and site-level permissions. |
-| Data and background work | DB transactions, migrations, typed queues, events, and scheduling are available | Deferred until real Sites + Jobs admission. Next owns durable operation identity, replay and deduplication, and safe host effects. |
-| Integrations and operations | HTTP client, tracing and testing fakes are available | External integrations, tracing configuration, secret-safe audits, and host verification are deferred. |
+| HTTP | Package registration, named route groups, binding, validation, response helpers, health and HTTP tests | Next's browser and JSON contracts, site input rules and operation semantics |
+| Identity | Session guard and encrypted database sessions, hashing, CSRF and rate limiting | Single-owner admission, API token scope and revocation, permission checks at the service boundary |
+| UI | Embedded views and assets, fragment responses | Keyboard-compatible HTMX forms, local disclosure, CSP and no-store policy. A small adapter forces the native CSRF token check even for requests bearing same-origin fetch metadata. |
+| Data | SQLite driver, native migrations and transactions | Site and job identity, durable idempotency and reconciliation. Application intent lives in SQLite; the executor owns host provenance and replay. |
+| Operations | Console, request logging and typed jobs where applicable | Privileged Unix-socket boundary, site runtime, safe diagnostics, filesystem backup and restore. Git providers, optional runtimes, event-driven extensions and Redis are deferred. |
 
-## Next slice
+## Job and deployment boundaries
 
-Add owner sign-in and introduce a typed static/PHP Create Site operation with one durable site ID and one public job ID. Expose the same operation through authorized browser and versioned JSON routes, and show the job's safe progress. Use SQLite migrations and native typed jobs, then verify the smallest host implementation on a disposable VPS with static content and an isolated PHP-FPM site behind Nginx.
+Use a new `Idempotency-Key` for each intended API write. Retries of the same request reuse that key. Read or poll its public job ID to observe execution, including failures. A successful admission only promises durable intent. The worker reconciles committed operations even when an after-commit queue push fails. The runtime checks stable ownership and job identity before applying a host effect.
 
-Laravel Go v0.2.0 can report a queue push failure **after** the DB transaction commits. Commit the site intent, stable public job ID and idempotency mapping together. Acceptance for the next slice must inject this push failure, restart the app and prove the committed job becomes runnable, replay the original request and obtain the same public job ID, and deliver the same job twice with no duplicate host effect. The host contract also needs durable ownership and coverage for crash replay, update, deletion and concurrent requests. [Pinned queue documentation](../docs/next/references/laravel-go/upstream/docs/queues.md#jobs-and-database-transactions)
+Application state, site files, runtime metadata, and backups must survive binary replacement. Use the rollback instructions for changes to either the binary or the database. Follow the Docker evidence in [issue #183](https://github.com/md-riaz/NovaPanel/issues/183) for the exact commit and gate results. Docker and real VPS acceptance are tracked independently.

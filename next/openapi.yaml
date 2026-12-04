@@ -1,0 +1,420 @@
+openapi: 3.1.0
+info:
+  title: NovaPanel Next Starter API
+  version: '1'
+  description: |
+    Single-owner API. A case-sensitive Idempotency-Key is scoped to the authenticated actor.
+    A valid replay of the same normalized intent returns the existing job and may show its terminal status.
+    An accepted response records an operation durably; it does not mean the host operation succeeded.
+servers:
+  - url: /v1
+paths:
+  /sites:
+    get:
+      operationId: listSites
+      summary: List sites
+      security: [{bearerAuth: []}]
+      x-required-scope: sites:read
+      responses:
+        '200':
+          description: OK
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Site' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      operationId: createSite
+      summary: Queue a static or PHP site
+      security: [{bearerAuth: []}]
+      x-required-scope: sites:write
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateSite' } } } }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMedia' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /sites/{site}:
+    parameters: [{ $ref: '#/components/parameters/SiteID' }]
+    get:
+      operationId: getSite
+      summary: Get a non-removed site
+      security: [{bearerAuth: []}]
+      x-required-scope: sites:read
+      responses:
+        '200':
+          description: OK
+          content: { application/json: { schema: { $ref: '#/components/schemas/Site' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      operationId: removeSite
+      summary: Queue removal of the live site while retaining independent backups
+      security: [{bearerAuth: []}]
+      x-required-scope: sites:write
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /sites/{site}/domain:
+    parameters: [{ $ref: '#/components/parameters/SiteID' }]
+    patch:
+      operationId: changeSiteDomain
+      summary: Queue a domain change
+      security: [{bearerAuth: []}]
+      x-required-scope: sites:write
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/DomainInput' } } } }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMedia' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /sites/{site}/files:
+    parameters: [{ $ref: '#/components/parameters/SiteID' }]
+    put:
+      operationId: publishSiteFile
+      summary: Queue publication of a single site-relative file
+      security: [{bearerAuth: []}]
+      x-required-scope: sites:write
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PublishFile' } } } }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMedia' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /sites/{site}/dns/check:
+    parameters: [{ $ref: '#/components/parameters/SiteID' }]
+    post:
+      operationId: checkSiteDNS
+      summary: Queue a DNS readiness check
+      security: [{bearerAuth: []}]
+      x-required-scope: sites:write
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /sites/{site}/tls/issue:
+    parameters: [{ $ref: '#/components/parameters/SiteID' }]
+    post:
+      operationId: issueSiteTLS
+      summary: Queue HTTPS certificate issuance
+      security: [{bearerAuth: []}]
+      x-required-scope: sites:write
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /sites/{site}/tls/renew:
+    parameters: [{ $ref: '#/components/parameters/SiteID' }]
+    post:
+      operationId: renewSiteTLS
+      summary: Queue HTTPS certificate renewal
+      security: [{bearerAuth: []}]
+      x-required-scope: sites:write
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /sites/{site}/backups:
+    parameters: [{ $ref: '#/components/parameters/SiteID' }]
+    post:
+      operationId: backupSite
+      summary: Queue a backup of site files and metadata only
+      security: [{bearerAuth: []}]
+      x-required-scope: sites:write
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /sites/{site}/restore:
+    parameters: [{ $ref: '#/components/parameters/SiteID' }]
+    post:
+      operationId: restoreSite
+      summary: Queue restoration from a successful backup job for this site
+      security: [{bearerAuth: []}]
+      x-required-scope: sites:write
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RestoreSite' } } } }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMedia' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /sites/{site}/logs:
+    parameters: [{ $ref: '#/components/parameters/SiteID' }]
+    post:
+      operationId: readSiteLogs
+      summary: Queue collection of recent site logs
+      security: [{bearerAuth: []}]
+      x-required-scope: sites:write
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /jobs:
+    get:
+      operationId: listJobs
+      summary: List jobs without log output
+      security: [{bearerAuth: []}]
+      x-required-scope: jobs:read
+      parameters:
+        - name: site_id
+          in: query
+          description: Filter jobs by site ID.
+          schema: { $ref: '#/components/schemas/ID' }
+      responses:
+        '200':
+          description: OK
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Job' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /jobs/{job}:
+    parameters:
+      - name: job
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ID' }
+    get:
+      operationId: getJob
+      summary: Get job status and available output
+      security: [{bearerAuth: []}]
+      x-required-scope: jobs:read
+      responses:
+        '200':
+          description: OK
+          content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Invalid' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    SiteID:
+      name: site
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/ID' }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
+  responses:
+    Accepted:
+      description: Job durably accepted or replayed. Log output is omitted.
+      headers:
+        Location:
+          required: true
+          description: Relative URI to retrieve the job with a jobs:read token.
+          schema: { type: string, pattern: '^/v1/jobs/[a-f0-9]{32}$' }
+      content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } }
+    BadRequest:
+      description: Malformed request body or query filter.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unauthorized:
+      description: Missing, invalid or revoked bearer token.
+      headers:
+        WWW-Authenticate:
+          required: true
+          schema: { type: string, const: 'Bearer realm="NovaPanel"' }
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: Token does not have the required scope.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    NotFound:
+      description: Resource not found.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Conflict:
+      description: Idempotency key was reused with different input, or the resource state or namespace conflicts.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    TooLarge:
+      description: Request body exceeds the route limit.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    UnsupportedMedia:
+      description: Expected application/json.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Invalid:
+      description: Invalid fields, resource ID or Idempotency-Key.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Internal:
+      description: Unexpected server failure.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unavailable:
+      description: Service unavailable.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  schemas:
+    ID: { type: string, pattern: '^[a-f0-9]{32}$' }
+    Workload: { type: string, enum: [static, php] }
+    Domain:
+      type: string
+      maxLength: 253
+      pattern: '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:[.][A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$'
+      description: ASCII DNS hostname with at least two labels; IP literals are not allowed. Stored in lowercase.
+    CreateSite:
+      type: object
+      required: [domain, workload]
+      properties:
+        domain: { $ref: '#/components/schemas/Domain' }
+        workload: { $ref: '#/components/schemas/Workload' }
+    DomainInput:
+      type: object
+      required: [domain]
+      properties:
+        domain: { $ref: '#/components/schemas/Domain' }
+    PublishFile:
+      type: object
+      required: [path, content]
+      properties:
+        path:
+          type: string
+          maxLength: 240
+          pattern: '^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}(?:/[A-Za-z0-9_-][A-Za-z0-9._-]{0,79})*$'
+          description: Slash-separated path relative to the site release root.
+        content:
+          type: string
+          contentEncoding: base64
+          maxLength: 1398104
+          description: Standard padded base64 of up to 1 MiB of bytes, with no whitespace. An empty string publishes an empty file.
+    RestoreSite:
+      type: object
+      required: [backup_id]
+      properties:
+        backup_id:
+          $ref: '#/components/schemas/ID'
+          description: ID of a successful backup job for the same site.
+    Site:
+      type: object
+      required: [id, domain, workload, status, dns, tls]
+      properties:
+        id: { $ref: '#/components/schemas/ID' }
+        domain: { $ref: '#/components/schemas/Domain' }
+        workload: { $ref: '#/components/schemas/Workload' }
+        status: { type: string, enum: [provisioning, active] }
+        dns: { type: string }
+        tls: { type: string, enum: [none, active] }
+        latest_job_id: { $ref: '#/components/schemas/ID' }
+    Job:
+      type: object
+      required: [id, site_id, kind, status, created_at]
+      properties:
+        id: { $ref: '#/components/schemas/ID' }
+        site_id: { $ref: '#/components/schemas/ID' }
+        kind:
+          type: string
+          enum: [create_site, change_domain, publish_file, remove_site, check_dns, issue_tls, renew_tls, backup_site, restore_site, read_logs]
+        status: { type: string, enum: [queued, succeeded, failed] }
+        created_at: { type: string, format: date-time }
+        message: { type: string }
+        output:
+          type: string
+          maxLength: 16384
+          description: Up to 16 KiB of recent log text for a completed read_logs job, available only on job detail.
+    Error:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+        errors:
+          type: object
+          additionalProperties: { type: array, items: { type: string } }

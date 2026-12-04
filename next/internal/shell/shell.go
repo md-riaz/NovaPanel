@@ -3,7 +3,6 @@ package shell
 import (
 	"embed"
 	"io/fs"
-	"net/http"
 	"strings"
 
 	"github.com/md-riaz/NovaPanel/next/assets"
@@ -32,7 +31,7 @@ type Link struct {
 	Active      bool
 }
 
-func Share(preview bool, features []laravel.Package) func(*web.Request, web.Next) *web.Response {
+func Share(features []laravel.Package) func(*web.Request, web.Next) *web.Response {
 	links := make([]Link, 0, len(features))
 	for _, feature := range features {
 		if contributor, ok := feature.(interface{ Navigation() Link }); ok {
@@ -47,14 +46,6 @@ func Share(preview bool, features []laravel.Package) func(*web.Request, web.Next
 			link.Active = path == link.Href || strings.HasPrefix(path, link.Href+"/")
 			navigation[i] = link
 		}
-		r = view.Share(r, "navigation", navigation)
-		return next(view.Share(r, "preview", preview))
+		return next(view.Share(r, "navigation", navigation))
 	}
-}
-
-// RequireIdentity closes the browser surface until an identity provider is installed.
-type RequireIdentity struct{}
-
-func (RequireIdentity) Handle(*web.Request, web.Next) *web.Response {
-	return web.Abortf(http.StatusUnauthorized, "Sign-in is unavailable in this release.")
 }
