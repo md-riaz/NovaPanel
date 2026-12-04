@@ -20,11 +20,15 @@ type tokenCreateArgs struct {
 type tokenIDArgs struct {
 	ID string `json:"token_id"`
 }
+type tokenVerifyArgs struct {
+	Token string `json:"token"`
+}
 
 func init() {
 	rpc.Register(rpc.Verb{Name: "tokens.create", MinRole: rpc.Admin, MFA: true, NewArgs: func() any { return &tokenCreateArgs{} }, Run: tokensCreate})
 	rpc.Register(rpc.Verb{Name: "tokens.list", MinRole: rpc.Admin, ReadOnly: true, NewArgs: func() any { return &emptyArgs{} }, Run: tokensList})
 	rpc.Register(rpc.Verb{Name: "tokens.revoke", MinRole: rpc.Admin, NewArgs: func() any { return &tokenIDArgs{} }, Run: tokensRevoke})
+	rpc.Register(rpc.Verb{Name: "tokens.verify", Internal: true, ReadOnly: true, NewArgs: func() any { return &tokenVerifyArgs{} }, Run: tokensVerify})
 }
 func (v *tokenCreateArgs) Validate() error {
 	if !identityText(v.Name) || v.Scopes == nil {
@@ -110,4 +114,16 @@ func tokensList(ctx context.Context, a *agent.Agent, _ any) (any, error) {
 }
 func tokensRevoke(ctx context.Context, a *agent.Agent, v any) (any, error) {
 	return struct{}{}, identityError(a.Store.RevokeAPIToken(ctx, v.(*tokenIDArgs).ID))
+}
+
+func tokensVerify(ctx context.Context, a *agent.Agent, v any) (any, error) {
+	caller, err := rpc.ResolveAPIToken(ctx, a, v.(*tokenVerifyArgs).Token)
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		TokenID    string   `json:"token_id"`
+		Scopes     []string `json:"scopes"`
+		Automation bool     `json:"automation"`
+	}{caller.Session, caller.Scopes, caller.Automation}, nil
 }

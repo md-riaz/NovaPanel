@@ -3,11 +3,73 @@ package verbs_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"novapanel/internal/rpc"
 	"novapanel/internal/store"
 	"strings"
 	"testing"
 )
+
+func TestTokenVerifyRequiresWebPeerAndActiveBearer(t *testing.T) {
+	s, clock, call := sessionHarness(t)
+	ctx := context.Background()
+	u, err := s.Agent.Store.UserByName(ctx, "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var audits []rpc.AuditEvent
+	s.DurableAudit = func(event rpc.AuditEvent) error {
+		audits = append(audits, event)
+		return nil
+	}
+	owner := rpc.Caller{Kind: "user", Role: "admin", UserID: u.ID, Session: "test-session", Peer: s.WebUID, MFAat: clock.now}
+	expires := clock.now + 1
+	pat := sessionData(t, s.Dispatch(rpc.WithCaller(ctx, owner), rpc.Request{
+		Verb: "tokens.create",
+		Args: json.RawMessage(fmt.Sprintf(`{"name":"ci","scopes":["deploy"],"automation":true,"expires":%d}`, expires)),
+	}))["token"].(string)
+	tid := strings.Split(pat, "_")[1]
+	args := func(credential string) string {
+		body, err := json.Marshal(map[string]string{"token": credential})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	for _, peer := range []uint32{0, s.WebUID + 1} {
+		r := s.Dispatch(rpc.WithCaller(ctx, rpc.RootCaller(peer)), rpc.Request{Verb: "tokens.verify", Args: json.RawMessage(args(pat))})
+		if r.Code != "forbidden" {
+			t.Fatalf("peer %d returned %q", peer, r.Code)
+		}
+	}
+	verify := func(credential string) rpc.Reply { return call("tokens.verify", "", args(credential)) }
+	got := sessionData(t, verify(pat))
+	if len(got) != 3 || got["token_id"] != tid || got["automation"] != true || fmt.Sprint(got["scopes"]) != "[deploy]" {
+		t.Fatal("unexpected token metadata")
+	}
+	if r := call("tokens.verify", pat, args(pat)); r.Code != "forbidden" {
+		t.Fatalf("verify reachable by bearer as RPC session: code %q", r.Code)
+	}
+	anon := sessionData(t, call("session.start", "", `{}`))["session"].(string)
+	for _, invalid := range []string{"", anon, "npat_" + tid + "_" + strings.Repeat("0", 64)} {
+		if r := verify(invalid); r.Code != "unauthenticated" || r.Data != nil {
+			t.Fatalf("invalid credential returned %q", r.Code)
+		}
+	}
+	clock.now = expires
+	if r := verify(pat); r.Code != "unauthenticated" {
+		t.Fatalf("expired token returned %q", r.Code)
+	}
+	clock.now--
+	sessionData(t, s.Dispatch(rpc.WithCaller(ctx, owner), rpc.Request{Verb: "tokens.revoke", Args: json.RawMessage(`{"token_id":"` + tid + `"}`)}))
+	if r := verify(pat); r.Code != "unauthenticated" {
+		t.Fatalf("revoked token returned %q", r.Code)
+	}
+	encoded, err := json.Marshal(audits)
+	if err != nil || strings.Contains(string(encoded), pat) || strings.Contains(string(encoded), strings.Split(pat, "_")[2]) {
+		t.Fatal("token leaked to audit")
+	}
+}
 
 func TestUserManagementCanonicalLifecycle(t *testing.T) {
 	s, c, call := sessionHarness(t)

@@ -150,6 +150,9 @@ func (s *Server) Dispatch(ctx context.Context, req Request) (reply Reply) {
 	if !ok {
 		return Err("unknown_verb", "Unknown verb")
 	}
+	if v.Internal && (caller.Peer != s.WebUID || caller.Peer == 0) {
+		return Err("forbidden", "Forbidden")
+	}
 	mutation = !v.ReadOnly
 	// Disabled modules and slow verbs without a configured queue stay closed.
 	if v.Module != "" || (v.Effectful && !v.Slow) || (v.Slow && s.Agent.Jobs == nil) {
@@ -196,9 +199,6 @@ func (s *Server) Dispatch(ctx context.Context, req Request) (reply Reply) {
 		}
 		selfService = true
 	}
-	if v.Internal && (caller.Peer != s.WebUID || caller.Peer == 0) {
-		return Err("forbidden", "Forbidden")
-	}
 	ownJob := false
 	if (req.Verb == "job.status" || req.Verb == "job.claim") && s.Agent.Store != nil && callerIdentity(caller) != "" {
 		var target struct {
@@ -220,7 +220,7 @@ func (s *Server) Dispatch(ctx context.Context, req Request) (reply Reply) {
 		if v.Internal || v.Scope == "" || (!slices.Contains(caller.Scopes, v.Scope) && !slices.Contains(caller.Scopes, "*")) {
 			return Err("forbidden", "Forbidden")
 		}
-	} else if !v.Public {
+	} else if !v.Public && !(v.Internal && v.Name == "tokens.verify" && req.Session == "") {
 		if caller.Role == "" {
 			return Err("unauthenticated", "Authentication required")
 		}
