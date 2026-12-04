@@ -5,12 +5,12 @@ Phase-8 API). Covers the **two planes** and keeps the single-VPS scope — there
 tenant/account/package/reseller endpoints.
 
 ```
-Plane 1 — Public HTTP/REST API   → what scripts, CI and the UI call (OpenAPI 3.1, token-scoped)
+Plane 1 — Public HTTP/REST API   → what scripts and CI call (OpenAPI 3.1, token-scoped)
 Plane 2 — Agent RPC              → typed verbs over the Unix socket; the ONLY path to the system
 ```
 
 The public API is a **thin, authorized façade** over agent verbs. It never exposes a raw verb, never
-takes a shell string, and every mutation becomes a **job + audit event**. A public-API compromise
+takes a shell string, and each admitted slow mutation becomes a **job + audit event**. A public-API compromise
 inherits only the scopes a token carries — and, underneath, only the fixed set of agent verbs.
 
 ---
@@ -21,7 +21,7 @@ inherits only the scopes a token carries — and, underneath, only the fixed set
 - **JSON only.** `Content-Type: application/json`; UTF-8; snake_case fields.
 - **Async by default for real work.** Anything that touches the system returns **`202 Accepted` +
   a `job` reference**; the caller polls the job. Pure reads are synchronous.
-- **Idempotent mutations.** Every `POST`/`DELETE` honors an `Idempotency-Key` header; a repeat with
+- **Idempotent mutations.** Each authenticated `POST`/`PATCH`/`DELETE` requires an `Idempotency-Key` header; a repeat with
   the same key returns the original job, never a second one.
 - **Least privilege.** A token carries explicit scopes. **No scope maps to a shell or a raw agent
   verb.** Sensitive actions (restore, firewall) are excluded from tokens unless an automation grant
@@ -35,23 +35,13 @@ inherits only the scopes a token carries — and, underneath, only the fixed set
 
 ## 2. Authentication
 
-Two credential types, same endpoints:
+The shipped `/v1` routes require `Authorization: Bearer <npat-token>`. The agent stores the
+Argon2id hash, honors expiry and revocation, and makes each scope, MFA and ownership decision.
+The web tier verifies with the peer-only `tokens.verify` to rate-limit by stable token ID.
+The browser console continues to use its CSRF-protected session cookie on its own routes.
 
-| Caller | Credential | How |
-|---|---|---|
-| Scripts / CI / external | **API token** | `Authorization: Bearer npat_<token>` |
-| The NovaPanel web UI itself | **session cookie** | `__Host-` cookie, CSRF-protected (browser only) |
-
-**API tokens**
-- Created in the UI (Security → API tokens). **Shown once**, stored **hashed** (argon2id/sha256) at
-  rest, never logged, never returned again.
-- Carry a **name**, a **scope set**, and an **optional expiry**. Revocable instantly.
-- Prefix `npat_` so leaked tokens are greppable/scannable (like GitHub's `ghp_`).
-- Rate-limited per token (§8).
-
-**Default-deny:** every route requires an auth decision. A route with no explicit `public` marker is
-rejected by the router before any handler runs (architecture-test enforced). The only unauthenticated
-route is the inbound deploy webhook (§7), which authenticates by HMAC instead.
+Every REST route declares bearer authentication. The default-deny router rejects unregistered
+operations. The webhook contract in §7 is a future slice.
 
 ---
 
@@ -59,32 +49,23 @@ route is the inbound deploy webhook (§7), which authenticates by HMAC instead.
 
 **Base:** `https://<panel-host>:<port>/v1` (the panel's own TLS endpoint).
 
-**Async job pattern** — the heart of the API:
+**Async job pattern.** Admitted slow mutations return 202 and a job poll link.
 ```http
 POST /v1/sites
 → 202 Accepted
-{ "job": { "id": "job_8sK2", "status": "queued", "verb": "site.create" },
-  "links": { "job": "/v1/jobs/job_8sK2" } }
-```
-Poll:
-```http
-GET /v1/jobs/job_8sK2
-→ 200 { "id":"job_8sK2","status":"running","progress":0.6,
-        "events":[{"t":"...","msg":"nginx -t passed"}], "result":null }
-```
-`status` ∈ `queued | running | succeeded | failed | cancelled`. On success, `result` holds the created
-resource (or a link to it); on failure, a typed `error`.
-
-**Pagination** (list endpoints): `?page=1&per_page=20` (max 100) →
-```json
-{ "data":[ ... ], "page":1, "per_page":20, "total":4 }
+{ "job": { "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "status": "queued", "verb": "site.create" },
+  "links": { "job": "/v1/jobs/01ARZ3NDEKTSV4RRFFQ69G5FAV" } }
 ```
 
-**Idempotency:** `Idempotency-Key: <uuid>` on every mutation. Stored with the job; a replay returns the
-same job. Required for CI safety (a retried webhook/deploy must not double-apply).
+Job detail includes status, step, progress, events and any result. Status values are `queued`,
+`running`, `succeeded` and `failed`. Job IDs are canonical ULIDs and event times are Unix
+milliseconds. List jobs with `limit` (default 50, max 200) and optional `status`. Use the returned
+`next` value as `before` to continue.
 
-**Field shapes:** timestamps RFC 3339 UTC; IDs are opaque prefixed strings (`site_`, `db_`, `job_`,
-`bkp_`, `dom_`, `dep_`). IDs are not guessable sequence numbers.
+**Idempotency.** Authenticated POST, PATCH and DELETE requests require a UUID `Idempotency-Key`.
+The agent returns the same job for the same principal, key and projected operation for 24 hours.
+Reusing the key with a different operation or args returns 409. Retry with the same UUID after an
+uncertain delivery.
 
 ---
 
@@ -104,12 +85,12 @@ actions are gated harder.
 | `backups:read` / `backups:write` | list/create snapshots |
 
 **Excluded from ordinary tokens** (need a separately provisioned **automation grant**, because they
-can lock out or destroy and a token can't present MFA):
+can lock out or destroy and a token cannot present MFA):
 ```
 backups:restore      firewall:write      ssh:write      tokens:write      system:power (reboot)
 ```
-These are available to a signed-in user with MFA, or to a token explicitly marked
-`automation=true` whose creation required a step-up. No scope ever grants "run a command."
+MFA verbs with a registered token scope are available to a stepped-up user or a token explicitly marked
+`automation=true` whose creation required a step-up. Token management stays session-only. No scope ever grants "run a command."
 
 ---
 
@@ -117,25 +98,26 @@ These are available to a signed-in user with MFA, or to a token explicitly marke
 
 Representative endpoints — all under `/v1`, all mapping to agent verbs (§6). `(async)` = returns a job.
 
-**System & jobs**
-```
-GET    /system                      server: cpu, memory, disk, uptime, services[]
-GET    /jobs?status=running         list jobs
-GET    /jobs/{id}                   one job (status, progress, events, result)
-POST   /jobs/{id}/cancel     (async) request cancel
-```
+The [OpenAPI file](api/openapi.yaml) lists the shipped routes in full. The rest of this section
+describes later slices.
 
-**Sites**
-```
-GET    /sites                       list sites
-POST   /sites                (async) create site  → site.create
-GET    /sites/{id}                   one site (runtime, root, domains, status)
-PATCH  /sites/{id}           (async) update (php version, redirects, maintenance) → site.update
-DELETE /sites/{id}           (async) delete site → site.delete
-GET    /sites/{id}/logs?stream=access&tail=200   bounded log tail
-POST   /sites/{id}/ssl       (async) issue/renew cert → ssl.issue / ssl.renew
-POST   /sites/{id}/php       (async) set version/limits → php.set
-```
+| Method | Path | Agent verb |
+|---|---|---|
+| GET | `/jobs` | `job.list` |
+| GET | `/jobs/{id}` | `job.status` |
+| GET | `/sites` | `site.list` |
+| GET | `/sites/{id}` | `site.get` |
+| POST | `/sites` | `site.create` |
+| PATCH | `/sites/{id}` | `site.update` |
+| DELETE | `/sites/{id}` | `site.delete` |
+
+Create takes `type` (`static` or `php`), `primary_domain`, optional `name` and, for PHP,
+optional `php_version`. PATCH takes the 03 site fields, with an owner-only HSTS check in the
+agent. A PHP-version-only update delegates to a `php.set` job. DELETE takes optional,
+independent `purge_files` and `purge_databases` flags and requires an automation grant.
+
+System, job cancellation, WordPress and claim handling, site logs, SSL and PHP subresources
+are deferred, as are the following resources.
 
 **Deployments** (Git)
 ```
@@ -238,47 +220,46 @@ both directions.
 
 ## 8. Errors, status codes, limits
 
-**Error body** (every non-2xx):
+Errors use a stable F3 code and sanitized message.
 ```json
-{ "error": { "code": "ssl_dns_unverified",
-             "message": "DNS for store.acme.io does not point here yet.",
-             "details": { "domain": "store.acme.io" } } }
+{ "error": { "code": "bad_request", "message": "Bad Request",
+             "details": { "reason": "invalid_request" } } }
 ```
-`code` is stable and documented; `message` is human and safe (no secrets, no paths that leak layout).
 
-| Status | Meaning |
+| Status | Code |
 |---|---|
-| 200 | read ok |
-| 202 | mutation accepted → poll the job |
-| 400 | invalid input (typed `code`) |
-| 401 / 403 | missing/invalid token · valid token lacking the scope |
-| 404 | no such resource (uniform — never reveals existence across auth boundaries) |
-| 409 | conflict (idempotency replay mismatch, name taken) |
-| 422 | semantically rejected (e.g. firewall change would drop SSH) |
-| 429 | rate limited — `Retry-After` header |
-| 5xx | server/agent error (agent down → 503 with `code: agent_unavailable`) |
+| 400 | `bad_request` or `invalid_argument` |
+| 401 | `unauthenticated` |
+| 403 | `forbidden` |
+| 404 | `not_found` or `unknown_verb` |
+| 409 | `conflict` or `interrupted` |
+| 412 | `precondition_failed` |
+| 423 | `locked` |
+| 429 | `rate_limited` with `Retry-After` |
+| 500 | `agent_error` |
+| 501 | `unsupported` |
+| 503 | `agent_unavailable` |
+| 504 | `deadline_exceeded` |
 
-**Rate limiting:** per token, token-bucket; `X-RateLimit-Remaining` / `-Reset` headers; `429` +
-`Retry-After` on exhaustion. The login and webhook routes have their own stricter limits.
+F16's token bucket is keyed by verified token ID. A shared pre-authentication rate and concurrency
+budget bounds verification work. See the [#66 ruling](phase8-api-foundation-handoff.md#66-bearer-rest-core-ruling)
+for the budgets.
 
 ---
 
 ## 9. OpenAPI & docs
 
-- The surface is defined by a hand-maintained **`docs/api/openapi.yaml`** (OpenAPI 3.1); the server
-  validates requests against it and it generates the reference docs and client stubs.
-- Each scope, error `code`, and job `verb` is documented there as the single source of truth.
-- Example (create a WordPress site from CI):
+The server loads and validates the hand-maintained [OpenAPI 3.1 document](api/openapi.yaml) at
+startup and validates requests against it. The document describes the agent scope per route.
+
+Create a static site from CI and poll the job URL returned under `links.job`.
+
 ```bash
-curl -sS -X POST https://panel.example:8443/v1/sites \
-  -H "Authorization: Bearer npat_********" \
-  -H "Idempotency-Key: 7c1a-…" \
-  -H "Content-Type: application/json" \
-  -d '{ "type":"wordpress", "domain":"store.acme.io",
-        "php":"8.3", "database":true, "ssl":true }'
-# → 202 { "job": { "id":"job_8sK2", "verb":"site.create" } }
-curl -sS https://panel.example:8443/v1/jobs/job_8sK2 -H "Authorization: Bearer npat_********"
-# → 200 { "status":"succeeded", "result":{ "site": { "id":"site_Q4", "domain":"store.acme.io" } } }
+curl --fail-with-body -X POST https://panel.example:8443/v1/sites \
+  -H "Authorization: Bearer $NOVAPANEL_TOKEN" \
+  -H 'Idempotency-Key: 962775f0-35aa-4770-8ac3-f0760dfd5105' \
+  -H 'Content-Type: application/json' \
+  -d '{"type":"static","primary_domain":"store.example.com"}'
 ```
 
 ---

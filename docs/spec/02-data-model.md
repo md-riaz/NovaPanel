@@ -165,13 +165,16 @@ CREATE TABLE api_tokens (
 );
 
 CREATE TABLE idempotency (             -- F4 (public API)
-  id          TEXT PRIMARY KEY,        -- sha256(token_id || ':' || key)
+  id          TEXT PRIMARY KEY,        -- sha256(authenticated principal || NUL || key)
   job_id      TEXT REFERENCES jobs(id),-- set for async (202+job) mutations
-  result_json TEXT,                    -- set for sync mutations (no job)
-  payload_hash TEXT NOT NULL,          -- sha256(method || path || body); replay w/ a different hash → 409
+  result_json TEXT,                    -- optional sealed F19 replay material for an admitted job
+  payload_hash TEXT NOT NULL,          -- sha256(verb || NUL || args_json); mismatch → conflict (409)
   created     INTEGER NOT NULL         -- TTL enforced on read (default 24h)
 );
 ```
+
+These comments describe the current F4 behavior. Migration `0004_api_tokens.sql` and its checksum
+remain frozen, and previously stored replay keys keep the same interpretation.
 
 ### Migration `0002_schedule_authority.sql` (Phase 1, forward-only)
 
