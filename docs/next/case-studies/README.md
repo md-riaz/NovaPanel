@@ -44,6 +44,10 @@ Source snapshots inspected 2026-12-04. These are original research notes and poi
 - **Avoid:** replacing Nginx with Traefik or making a container orchestrator part of the idle VPS baseline just to match a deploy UX.
 - **Check:** a failed deployment leaves the prior healthy release or reports the recovery action; the history shows the exact revision and settings used.
 
+## hPanel: screenshot-led UX reference
+
+See the [hPanel screenshot gallery](hpanel-ux.md) for 12 official Hosting Dashboard screens and NovaPanel design notes. This is a product/UX study, not a source review.
+
 ## CloudPanel: product UX only
 
 - **Evidence:** the checked [public repository](https://github.com/cloudpanel-io/cloudpanel-ce/tree/ef23b87dc2a9b52ac01a8b1468203fe79828ce6c) provides a README and assets, not an implementation to audit. Its [README](https://github.com/cloudpanel-io/cloudpanel-ce/blob/ef23b87dc2a9b52ac01a8b1468203fe79828ce6c/README.md) describes PHP, static, reverse proxy, Node.js and Python workloads.
