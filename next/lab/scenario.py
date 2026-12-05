@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import socket
 import sqlite3
 import ssl
@@ -65,9 +66,10 @@ def ready():
     raise AssertionError("dashboard did not start")
 
 
-def command(*args, input=None, env=None, cwd=None, umask=-1):
+def command(*args, input=None, env=None, cwd=None, umask=-1, check=True):
     result = subprocess.run(args, capture_output=True, input=input, env=env, cwd=cwd, umask=umask, timeout=30)
-    assert not result.returncode, f"{args[0]} failed ({result.returncode})"
+    if check:
+        assert not result.returncode, f"{args[0]} failed ({result.returncode})"
     return result.stdout
 
 
@@ -115,6 +117,89 @@ def certificate_serial(domain):
         return peer.getpeercert()["serialNumber"]
 
 
+def until(check, description, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(0.05)
+    raise AssertionError(description)
+
+
+def config_recovery(token, site):
+    path = f"/v1/sites/{site}/files"
+    config = Path(f"/etc/nginx/conf.d/novapanel-starter-{site}.conf")
+    descriptor = RUNTIME / "state" / f"{site}.json"
+    journal = RUNTIME / "state/pending.json"
+    supervisor = ("supervisorctl", "-c", "/lab/supervisor.conf")
+    gate = Path("/run/novapanel-lab-nginx-gate")
+    paused = Path("/run/novapanel-lab-nginx-paused")
+    payload = {"path": "index.html", "content": base64.b64encode(b"crash-recovered").decode()}
+    before = descriptor.read_bytes()
+    current = site_response(STATIC, "")
+    os.mkfifo(gate, 0o600)
+    try:
+        job = mutate(token, "PUT", path, payload, key="config-crash", status=None)
+        until(lambda: paused.exists() and paused.read_text().strip().isdigit(), "executor did not reach Nginx validation")
+        assert int(paused.read_text()) > 1
+        recorded = json.loads(journal.read_bytes())
+        assert recorded["After"]["LastJob"] == job["id"]
+        assert job["id"] in config.read_text() and descriptor.read_bytes() == before
+        assert site_response(STATIC, "") == current
+        command(*supervisor, "signal", "KILL", "worker")
+        until(lambda: b"EXITED" in command(*supervisor, "status", "worker", check=False),
+              "worker did not exit after SIGKILL")
+        command(*supervisor, "signal", "KILL", "executor")
+        until(lambda: command(*supervisor, "status", "worker", "executor", check=False).count(b"EXITED") == 2,
+              "worker and executor did not exit after SIGKILL")
+    finally:
+        gate.unlink(missing_ok=True)
+        if paused.exists():
+            pid = paused.read_text().strip()
+            if pid.isdigit() and int(pid) > 1:
+                try:
+                    os.kill(int(pid), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            paused.unlink()
+    assert journal.exists()
+    assert request("/v1/jobs/" + job["id"], token=token)["status"] == "queued"
+    release = RUNTIME / "content" / site / "releases" / job["id"]
+    stage = release.stat()
+    command(*supervisor, "start", "executor")
+    until(lambda: not journal.exists(), "executor did not recover the pending config before replay")
+    assert descriptor.read_bytes() == before
+    assert site_response(STATIC, "") == current and job["id"] not in config.read_text()
+    command(*supervisor, "start", "worker")
+    wait_job(token, job)
+    assert mutate(token, "PUT", path, payload, key="config-crash")["id"] == job["id"]
+    assert site_response(STATIC, "") == "crash-recovered"
+    replayed = release.stat()
+    assert (stage.st_ino, stage.st_mtime_ns) == (replayed.st_ino, replayed.st_mtime_ns)
+    print("SIGKILL during config publication: journal recovered, same job completed, staged release reused", flush=True)
+
+    command(*supervisor, "stop", "worker")
+    rollback = {"path": "index.html", "content": base64.b64encode(b"candidate-must-roll-back").decode()}
+    job = mutate(token, "PUT", path, rollback, status=None)
+    before, prior_config = descriptor.read_bytes(), config.read_bytes()
+    probe = f"{site}:{job['id']}:"
+    with NamedTemporaryFile(dir="/etc/nginx/conf.d", prefix="novapanel-lab-probe-", suffix=".conf") as fixture:
+        # This valid HTTP-level filter changes just the candidate health response.
+        fixture.write(f"sub_filter_types *;\nsub_filter '{probe}' 'lab-rejected-probe';\n".encode())
+        fixture.flush()
+        command(*supervisor, "start", "worker")
+        until(lambda: site_response(STATIC, "_novapanel_starter_health") == "lab-rejected-probe"
+              and site_response(STATIC, "") == "candidate-must-roll-back",
+              "Nginx never served the candidate with the deliberately rejected probe")
+        assert journal.exists() and descriptor.read_bytes() == before
+        wait_job(token, job, "failed")
+        assert config.read_bytes() == prior_config and descriptor.read_bytes() == before and not journal.exists()
+        assert site_response(STATIC, "") == "crash-recovered"
+    publish(token, site, "index.html", current)
+    assert site_response(STATIC, "") == current
+    print("real Nginx reload followed by probe failure: prior config and release restored", flush=True)
+
+
 def exercise():
     email = "owner@lab.test"
     password = secrets.token_urlsafe(24)
@@ -141,11 +226,16 @@ def exercise():
     a = f"/v1/sites/{static}"
     b = f"/v1/sites/{php}"
     publish(token, static, "index.html", "static-original")
+    config_recovery(token, static)
     published = publish(token, static, "assets/proof.txt", "backup-original")
     release_file = RUNTIME / "content" / static / "releases" / published["id"] / "index.html"
     assert release_file.is_file()
     original_release = RUNTIME / "content" / static / "releases" / first["id"]
     original_stat = original_release.stat()
+    descriptor = RUNTIME / "state" / f"{static}.json"
+    config = Path(f"/etc/nginx/conf.d/novapanel-starter-{static}.conf")
+    files = (descriptor, config)
+    before = [(file.read_bytes(), file.stat().st_ino) for file in files]
     replay_frame = json.dumps({"job_id": first["id"], "intent": {
         "kind": "create_site", "site_id": static, "domain": STATIC, "workload": "static",
     }}).encode()
@@ -161,6 +251,7 @@ def exercise():
     assert not json.loads(response).get("code")
     stat = original_release.stat()
     assert (stat.st_ino, stat.st_mtime_ns) == (original_stat.st_ino, original_stat.st_mtime_ns)
+    assert [(file.read_bytes(), file.stat().st_ino) for file in files] == before
     assert site_response(STATIC, "") == "static-original"
     print("duplicate privileged delivery preserved the active release", flush=True)
     script = ('<?php echo (PHP_SAPI === "fpm-fcgi" && !is_readable("' + str(release_file)

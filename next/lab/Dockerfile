@@ -24,6 +24,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && test "$(readlink /etc/nginx/sites-enabled/default)" = /etc/nginx/sites-available/default \
     && unlink /etc/nginx/sites-enabled/default \
     && sed -i 's/^worker_processes auto;$/worker_processes 2;/' /etc/nginx/nginx.conf
+RUN mv /usr/sbin/nginx /usr/sbin/nginx-real
+COPY --chmod=0755 next/lab/nginx-fixture.sh /usr/sbin/nginx
 COPY next/deploy /lab/deploy
 RUN bash /lab/deploy/provision.sh && mkdir -p /run/php
 COPY --from=build /out/novapanel /out/pebble /out/pebble-challtestsrv /usr/local/bin/

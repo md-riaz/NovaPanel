@@ -203,6 +203,9 @@ func TestDNSAndSafeLogProjection(t *testing.T) {
 }
 
 func TestFailedCreateReservationCanBeRetired(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("owned journal requires root")
+	}
 	host := runtimeHost{Config: Config{Root: t.TempDir()}}
 	for _, dir := range []string{"state", "jobs", "content"} {
 		if err := os.Mkdir(filepath.Join(host.Root, dir), 0700); err != nil {
