@@ -342,6 +342,20 @@ def exercise():
         mutate(token, "PATCH", a + "/domain", {"domain": MOVED}, status="failed")
         assert site_response(STATIC, "") == "static-mutated"
         assert request(a, token=token)["domain"] == STATIC
+    # Rolling back the rejected candidate may have loaded the fixture into the
+    # live Nginx workers. Unlinking its file does not unload that generation.
+    command("/usr/sbin/nginx", "-t")
+    command("/usr/sbin/nginx", "-s", "reload")
+
+    def collision_cleared():
+        try:
+            return site_response(MOVED, "_novapanel_starter_health") == "novapanel-starter"
+        except AssertionError:
+            return False
+
+    until(collision_cleared, "Nginx still serves the removed domain collision fixture")
+    assert site_response(STATIC, "") == "static-mutated"
+    print("removed domain-collision fixture and observed Nginx default vhost", flush=True)
     mutate(token, "PATCH", a + "/domain", {"domain": MOVED})
     mutate(token, "POST", a + "/restore", {"backup_id": backup})
     assert request(a, token=token)["domain"] == MOVED
