@@ -4,10 +4,10 @@
 
 ## Start here
 
-1. Read [Framework-first architecture and verification](architecture.md).
+1. Use the [parallel Starter implementation spec](spec/README.md) for phase assignments, ownership, acceptance and the Codex worker prompt. Read [Framework-first architecture and verification](architecture.md) for implementation boundaries.
 2. Open [Laravel Go offline documentation](references/laravel-go/README.md). Build against a pinned tag, not the docs branch.
 3. Read [panel case studies](case-studies/README.md) for design trade-offs, not for code or vendor dependencies.
-4. Treat the old prototype and its API draft as optional research. Next has its own contracts.
+4. Use the [NovaPanel dashboard prototype](../prototypes/novapanel-dashboard.html) as the visual baseline only. Treat the old panel code and API draft as optional research. Next has its own runtime and public contracts.
 
 **Product:** a single owner-managed VPS, with roles and optional site-scoped access, not shared hosting or a reseller platform. Routine jobs should not need SSH: create a site, connect a domain, enable TLS, deploy, inspect logs, install an optional dependency and recover a failed operation. Replicate the ease of guided hosting UIs, not their layout or feature inventory.
 
