@@ -23,6 +23,7 @@ import urllib.request
 BASE = "http://127.0.0.1:8183"
 STATIC, PHP, MOVED = "static.lab.test", "php.lab.test", "moved.lab.test"
 RUNTIME = Path("/var/lib/novapanel/runtime")
+EXECUTOR_SOCKET = "/run/novapanel-runtime/host.sock"
 STATE = RUNTIME / ".lab-scenario.json"
 PEBBLE_CA = "/lab/pebble-certs/pebble.minica.pem"
 SITE_CA = "/run/novapanel-lab-site-ca.pem"
@@ -56,14 +57,26 @@ def request(path, status=200, *, method="GET", payload=None, token=None, key=Non
         return json.loads(value) if value and response.headers.get_content_type() == "application/json" else value
 
 
+def executor_ready():
+    try:
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(0.25)
+            conn.connect(EXECUTOR_SOCKET)
+            return True
+    except OSError:
+        return False
+
+
 def ready():
     for _ in range(120):
         try:
             request("/up")
-            return
+            if executor_ready():
+                return
         except (OSError, AssertionError):
-            time.sleep(0.25)
-    raise AssertionError("dashboard did not start")
+            pass
+        time.sleep(0.25)
+    raise AssertionError("dashboard or executor did not start")
 
 
 def command(*args, input=None, env=None, cwd=None, umask=-1, check=True):
@@ -135,15 +148,17 @@ def config_recovery(token, site):
     gate = Path("/run/novapanel-lab-nginx-gate")
     paused = Path("/run/novapanel-lab-nginx-paused")
     payload = {"path": "index.html", "content": base64.b64encode(b"crash-recovered").decode()}
-    before = descriptor.read_bytes()
+    before, prior_config = descriptor.read_bytes(), config.read_bytes()
     current = site_response(STATIC, "")
+    assert not journal.exists() and not paused.exists()
     os.mkfifo(gate, 0o600)
     try:
         job = mutate(token, "PUT", path, payload, key="config-crash", status=None)
         until(lambda: paused.exists() and paused.read_text().strip().isdigit(), "executor did not reach Nginx validation")
         assert int(paused.read_text()) > 1
         recorded = json.loads(journal.read_bytes())
-        assert recorded["After"]["LastJob"] == job["id"]
+        assert recorded["Before"] == json.loads(before)
+        assert recorded["After"]["LastJob"] == recorded["After"]["Release"] == job["id"]
         assert job["id"] in config.read_text() and descriptor.read_bytes() == before
         assert site_response(STATIC, "") == current
         command(*supervisor, "signal", "KILL", "worker")
@@ -166,10 +181,11 @@ def config_recovery(token, site):
     assert request("/v1/jobs/" + job["id"], token=token)["status"] == "queued"
     release = RUNTIME / "content" / site / "releases" / job["id"]
     stage = release.stat()
+    assert (release / "index.html").read_bytes() == b"crash-recovered"
     command(*supervisor, "start", "executor")
-    until(lambda: not journal.exists(), "executor did not recover the pending config before replay")
-    assert descriptor.read_bytes() == before
-    assert site_response(STATIC, "") == current and job["id"] not in config.read_text()
+    until(executor_ready, "restarted executor did not finish recovery and bind its socket", seconds=30)
+    assert not journal.exists() and descriptor.read_bytes() == before
+    assert site_response(STATIC, "") == current and config.read_bytes() == prior_config
     command(*supervisor, "start", "worker")
     wait_job(token, job)
     assert mutate(token, "PUT", path, payload, key="config-crash")["id"] == job["id"]
@@ -182,6 +198,7 @@ def config_recovery(token, site):
     rollback = {"path": "index.html", "content": base64.b64encode(b"candidate-must-roll-back").decode()}
     job = mutate(token, "PUT", path, rollback, status=None)
     before, prior_config = descriptor.read_bytes(), config.read_bytes()
+    prior_probe = site_response(STATIC, "_novapanel_starter_health")
     probe = f"{site}:{job['id']}:"
     with NamedTemporaryFile(dir="/etc/nginx/conf.d", prefix="novapanel-lab-probe-", suffix=".conf") as fixture:
         # This valid HTTP-level filter changes just the candidate health response.
@@ -194,6 +211,7 @@ def config_recovery(token, site):
         assert journal.exists() and descriptor.read_bytes() == before
         wait_job(token, job, "failed")
         assert config.read_bytes() == prior_config and descriptor.read_bytes() == before and not journal.exists()
+        assert site_response(STATIC, "_novapanel_starter_health") == prior_probe
         assert site_response(STATIC, "") == "crash-recovered"
     publish(token, site, "index.html", current)
     assert site_response(STATIC, "") == current
