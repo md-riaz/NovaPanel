@@ -89,8 +89,25 @@ def command(*args, input=None, env=None, cwd=None, umask=-1, check=True):
 def console(*args, password=None):
     env = dict(line.split("=", 1) for line in Path("/etc/novapanel/novapanel.env").read_text().splitlines() if line)
     env["PATH"] = "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-    return command("setpriv", "--reuid", "novapanel-web", "--regid", "novapanel-app", "--clear-groups", "--no-new-privs",
-                   "novapanel", *args, input=password, env=env, cwd="/var/lib/novapanel/app", umask=0o007).decode().strip()
+    try:
+        result = subprocess.run(
+            ("setpriv", "--reuid", "novapanel-web", "--regid", "novapanel-app", "--clear-groups", "--no-new-privs", "novapanel", *args),
+            capture_output=True, input=password, env=env, cwd="/var/lib/novapanel/app", umask=0o007, timeout=30)
+        if result.returncode == 0:
+            return result.stdout.decode().strip()
+        failure, stderr = f"exit {result.returncode}", result.stderr
+    except subprocess.TimeoutExpired as error:
+        failure, stderr = "timed out", error.stderr or b""
+    except OSError:
+        failure, stderr = "could not start", b""
+    stderr = stderr.decode(errors="replace")
+    key = env.get("APP_KEY", "")
+    for secret in (key, key.removeprefix("base64:"), (password or b"").rstrip(b"\r\n").decode(errors="replace")):
+        if secret:
+            stderr = stderr.replace(secret, "[redacted]")
+    stderr = re.sub(r"[0-9a-fA-F]{32,}", "[redacted]", stderr)
+    stderr = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", stderr).split())
+    raise AssertionError(f"{args[0]} failed ({failure}): {stderr or 'no stderr'}")
 
 
 def wait_job(token, job, status="succeeded"):
@@ -218,10 +235,33 @@ def config_recovery(token, site):
     print("real Nginx reload followed by probe failure: prior config and release restored", flush=True)
 
 
-def exercise():
+def bootstrap_owner():
     email = "owner@lab.test"
     password = secrets.token_urlsafe(24)
     console("owner:bootstrap", email, password=(password + "\n").encode())
+    return email, password
+
+
+def bootstrap_smoke():
+    with subprocess.Popen(
+        ("setpriv", "--reuid", "novapanel-worker", "--regid", "novapanel-app", "--groups", "novapanel-worker",
+         "--no-new-privs", sys.executable, "-c",
+         "import sqlite3, sys; db = sqlite3.connect(sys.argv[1]); "
+         "assert db.execute('PRAGMA journal_mode').fetchone() == ('wal',); "
+         "db.execute('SELECT id FROM identity_owners').fetchall(); print('ready', flush=True); sys.stdin.read()",
+         os.environ["PANEL_DB_PATH"]), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        cwd="/var/lib/novapanel/app", umask=0o007,
+    ) as peer:
+        try:
+            assert peer.stdout.readline() == b"ready\n", "worker SQLite connection did not open"
+            bootstrap_owner()
+        finally:
+            peer.stdin.close()
+    print("owner bootstrap with worker SQLite connection verified", flush=True)
+
+
+def exercise():
+    email, password = bootstrap_owner()
     _, token = console("token:create", "lab", "sites:read,sites:write,jobs:read").split()
     read_id, read_token = console("token:create", "read-only", "sites:read").split()
     assert request("/sites", browser=True)[0] == BASE + "/login"
@@ -373,5 +413,8 @@ def after_restart():
 
 
 if __name__ == "__main__":
-    ready()
-    {"exercise": exercise, "after-restart": after_restart}[sys.argv[1]]()
+    if sys.argv[1] == "bootstrap-smoke":
+        bootstrap_smoke()
+    else:
+        ready()
+        {"exercise": exercise, "after-restart": after_restart}[sys.argv[1]]()

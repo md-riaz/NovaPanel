@@ -62,6 +62,8 @@ Run `python next/lab/run.py --context <named-disposable-context> --authorize-end
 
 The runner builds the regular app from a Git archive, uses real Nginx/PHP-FPM and the real executor under foreground supervision, checks scoped APIs and site responses, and restarts the worker and the same container with its owned state volume. It saves the commit, endpoint, commands, job evidence and logs to a local temporary directory and removes only resources matching this run's labels. It does not prune shared build caches. Restarting the same container preserves its managed OS accounts, configs and key; the volume alone is not sufficient to replace the container. systemd, Docker-engine-independent VPS acceptance, public DNS and real CA issuance are not verified by this gate.
 
+For only the owner bootstrap smoke check, pass `bootstrap-smoke` to the lab image on an authorized disposable engine with `--network none` and fresh state. It migrates a fresh database and pipes a generated password to `owner:bootstrap` while the worker identity holds a SQLite connection open. It does not start services or count as Docker acceptance.
+
 ## One-shot GitHub acceptance (maintainer only)
 
 Ordinary branch pushes and pull requests do not start the full Next Docker lab. Review the consolidated `next/laravel-go` diff, run the regular and preview build/test/vet checks and shell/Python checks locally, resolve every known review or readiness blocker, and freeze the candidate. Check that this commit is the current published `next/laravel-go` head. Then, and only when you authorize the full run, explicitly create and push one **lightweight** acceptance tag:

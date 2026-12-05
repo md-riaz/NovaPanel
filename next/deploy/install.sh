@@ -110,11 +110,15 @@ recover() {
 trap recover EXIT
 if [[ -n $previous ]]; then stop_panel; fi
 if [[ $mode != rollback ]]; then
-    systemd-run --quiet --wait --pipe --collect \
+    systemd-run --quiet --wait --pipe --collect --expand-environment=no \
         -p User=novapanel-web -p Group=novapanel-app -p UMask=0007 \
         -p WorkingDirectory=/var/lib/novapanel/app -p "EnvironmentFile=$config" \
         -p ProtectSystem=strict -p ReadWritePaths=/var/lib/novapanel/app -p ProtectHome=yes \
-        "$target/novapanel" migrate --force
+        /bin/sh -ec '
+            : >> "${PANEL_DB_PATH:?}"
+            chmod 0660 -- "$PANEL_DB_PATH"
+            exec "$1" migrate --force
+        ' migrate "$target/novapanel"
 fi
 activate "$target"
 for attempt in {1..30}; do

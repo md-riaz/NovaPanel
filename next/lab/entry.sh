@@ -23,7 +23,14 @@ export REQUESTS_CA_BUNDLE=/lab/pebble-certs/pebble.minica.pem
 export SSL_CERT_FILE="$REQUESTS_CA_BUNDLE"
 export PEBBLE_VA_NOSLEEP=1 PEBBLE_WFE_NONCEREJECT=0 PEBBLE_AUTHZREUSE=0
 cd /var/lib/novapanel/app
-(umask 0007; setpriv --reuid novapanel-web --regid novapanel-app --clear-groups novapanel migrate --force)
+(umask 0007; setpriv --reuid novapanel-web --regid novapanel-app --clear-groups --no-new-privs sh -ec '
+    : >> "${PANEL_DB_PATH:?}"
+    chmod 0660 -- "$PANEL_DB_PATH"
+    exec novapanel migrate --force
+')
+if [[ ${1:-} == bootstrap-smoke ]]; then
+    exec python3 /lab/scenario.py bootstrap-smoke
+fi
 novapanel recover-configuration
 cd /lab
 exec /usr/bin/supervisord -n -c /lab/supervisor.conf
