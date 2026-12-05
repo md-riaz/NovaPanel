@@ -1,6 +1,11 @@
 name: Go gates
 on:
   push:
+    branches-ignore:
+      - 'next/laravel-go'
+      - 'next/starter-panel'
+    tags-ignore:
+      - 'novapanel-docker-*'
   pull_request:
 permissions:
   contents: read

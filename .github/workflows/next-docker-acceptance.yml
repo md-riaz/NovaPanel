@@ -1,0 +1,82 @@
+name: NovaPanel Next - one-shot Docker acceptance
+
+# A maintainer must publish novapanel-docker-<full-sha> explicitly.
+# No branch push, pull request, schedule, or automatic rerun starts this gate.
+on:
+  push:
+    tags:
+      - 'novapanel-docker-*'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: novapanel-docker-acceptance-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  acceptance:
+    if: github.run_attempt == 1 && startsWith(github.ref, 'refs/tags/novapanel-docker-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the exact tagged commit
+        uses: actions/checkout@v4
+        with:
+          ref: '${{ github.sha }}'
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Validate candidate and rule out a repeat
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          ACCEPTANCE_SHA: '${{ github.sha }}'
+        run: |
+          set -euo pipefail
+          [[ "$ACCEPTANCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$GITHUB_REF" == "refs/tags/novapanel-docker-$ACCEPTANCE_SHA" ]] ||
+            { echo "::error::The acceptance tag must contain its exact full commit SHA."; exit 1; }
+          [[ "$(git rev-parse HEAD)" == "$ACCEPTANCE_SHA" ]]
+          git fetch --no-tags --depth=1 origin refs/heads/next/laravel-go
+          [[ "$(git rev-parse FETCH_HEAD)" == "$ACCEPTANCE_SHA" ]] ||
+            { echo "::error::Only the current next/laravel-go tip can enter acceptance."; exit 1; }
+          # Include failed/cancelled runs. Do not recycle a release tag or use rerun.
+          workflow_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .workflow_id)"
+          [[ "$workflow_id" =~ ^[0-9]+$ ]]
+          if ! earlier="$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow_id/runs?event=push&head_sha=$ACCEPTANCE_SHA&per_page=100" \
+            --jq ".workflow_runs[] | select(.run_number < $GITHUB_RUN_NUMBER) | .id")"; then
+            echo "::error::Could not check run history. The full lab will not start."
+            exit 1
+          fi
+          [[ -z "$earlier" ]] ||
+            { echo "::error::This commit already has an acceptance attempt."; exit 1; }
+          git cat-file -e "$ACCEPTANCE_SHA:next/lab/Dockerfile"
+          git cat-file -e "$ACCEPTANCE_SHA:next/lab/run.py"
+      - name: Prepare the disposable runner engine
+        run: |
+          set -euo pipefail
+          unset DOCKER_HOST DOCKER_CONTEXT
+          docker context create novapanel-ci --docker host=unix:///var/run/docker.sock
+          docker --context novapanel-ci version
+          mkdir -p "$RUNNER_TEMP/next-acceptance"
+      - name: Run exact-commit Docker acceptance
+        env:
+          ACCEPTANCE_SHA: '${{ github.sha }}'
+        run: |
+          set -euo pipefail
+          export TMPDIR="$RUNNER_TEMP/next-acceptance"
+          python3 next/lab/run.py --context novapanel-ci \
+            --authorize-endpoint unix:///var/run/docker.sock \
+            --commit "$ACCEPTANCE_SHA"
+      - name: Preserve lab evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: novapanel-next-docker-${{ github.sha }}
+          path: '${{ runner.temp }}/next-acceptance/novapanel-next-lab-*'
+          if-no-files-found: ignore
+          retention-days: 14
