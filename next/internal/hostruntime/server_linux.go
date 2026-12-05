@@ -34,7 +34,10 @@ func Serve(ctx context.Context, config Config) error {
 	}
 	defer lock.Close()
 	startup, cancel := context.WithTimeout(ctx, jobTimeout)
-	err = host.recoverSwitch(startup)
+	err = host.migratePanelConfig(nginxDir)
+	if err == nil {
+		err = host.recoverSwitch(startup)
+	}
 	if err == nil {
 		err = host.configurePanel(startup)
 	}
@@ -231,8 +234,8 @@ func (host *runtimeHost) lock() (*os.File, error) {
 	return lock, nil
 }
 
-// RecoverConfiguration restores the journaled on-disk configuration before
-// daemons start. Serve still verifies recovery against the running services.
+// RecoverConfiguration prepares the shared Nginx configuration and restores
+// journaled site configuration before the daemons start.
 func RecoverConfiguration(config Config) error {
 	host, err := newHost(config)
 	if err != nil {
@@ -243,6 +246,9 @@ func RecoverConfiguration(config Config) error {
 		return err
 	}
 	defer lock.Close()
+	if err := host.migratePanelConfig(nginxDir); err != nil {
+		return err
+	}
 	var pending transition
 	if err := readJSON(host.pendingFile(), maxReply, &pending); err != nil {
 		if errors.Is(err, os.ErrNotExist) {

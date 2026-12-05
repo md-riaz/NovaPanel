@@ -54,6 +54,7 @@ The recovery unit restores any journaled on-disk configuration before Nginx or P
 - **Before upgrading:** plan downtime. Stop web, worker and runtime, then take a coherent **host or disk snapshot**, including the app and runtime trees, `/etc/novapanel`, Nginx/FPM config, binaries, units and matching site OS account identities. Keep it private, verify it can be recovered, and retain the previous release. A SQLite-only backup cannot roll back root-owned host state.
 - **Upgrade:** run `sudo bash deploy/install.sh upgrade <new-release-id> bin/novapanel` from the new bundle. It stops the panel, runs migrations as the web identity, switches release units and binary, and checks startup. On a migration/activation failure it attempts to restart the prior release without reverting persistent data. This is safe only when data/schema/runtime remain compatible; do not treat a successful process start as proof of compatibility. If a failed first install left enabled units running, stop them before troubleshooting.
 - **Binary-only rollback:** run `sudo bash deploy/install.sh rollback <previous-release-id>` only after confirming the prior release supports the current schema/config/runtime state. It reinstalls the prior release's units and binary without reverse migrations. Otherwise stop the panel and recover the coherent pre-upgrade snapshot; expect to lose changes made since then. Do not copy an old SQLite file over live state or blindly run down migrations.
+- **Nginx config compatibility:** On first startup, the new runtime atomically moves an exact managed `novapanel-starter-panel.conf` to `00-novapanel-starter-panel.conf`, before the site vhosts load. It refuses edited files or a destination collision. This is a runtime layout change: to return to a release that expected the old filename, recover the coherent pre-upgrade snapshot, not a binary-only rollback. If automatic reactivation fails, do not leave two panel configs in `conf.d`.
 - **After either switch:** verify `/up`, the three unit journals (`sudo journalctl -u 'novapanel-*.service'`), owner authentication, a site response and worker completion. If the runtime rejects configuration drift, inspect the journal and resolve the discrepancy before making further host changes.
 
 ## Disposable Docker gate
@@ -63,6 +64,15 @@ Run `python next/lab/run.py --context <named-disposable-context> --authorize-end
 The runner builds the regular app from a Git archive, uses real Nginx/PHP-FPM and the real executor under foreground supervision, checks scoped APIs and site responses, and restarts the worker and the same container with its owned state volume. It saves the commit, endpoint, commands, job evidence and logs to a local temporary directory and removes only resources matching this run's labels. It does not prune shared build caches. Restarting the same container preserves its managed OS accounts, configs and key; the volume alone is not sufficient to replace the container. systemd, Docker-engine-independent VPS acceptance, public DNS and real CA issuance are not verified by this gate.
 
 For only the owner bootstrap smoke check, pass `bootstrap-smoke` to the lab image on an authorized disposable engine with `--network none` and fresh state. It migrates a fresh database and pipes a generated password to `owner:bootstrap` while the worker identity holds a SQLite connection open. It does not start services or count as Docker acceptance.
+
+For the focused Nginx configuration regression, run the following from `next/` inside a disposable Linux environment with a real Nginx binary and root-owned test files:
+
+```sh
+NOVAPANEL_TEST_NGINX=/usr/sbin/nginx go test -mod=readonly -count=1 -v \
+  ./internal/hostruntime -run 'Test(MigratePanelConfig|NginxStaticConfigColdStart)'
+```
+
+The test reproduces the old parse failure, checks that the exact managed file moves without overwriting another config, and cold-starts Nginx on temporary loopback ports to serve the saved Static site before an executor starts. This is not whole-panel Docker acceptance.
 
 ## One-shot GitHub acceptance (maintainer only)
 

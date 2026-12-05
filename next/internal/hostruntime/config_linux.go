@@ -140,8 +140,36 @@ func (change configChange) set(forward bool) error {
 	})
 }
 
+const (
+	// Nginx resolves access_log formats while parsing the conf.d glob.
+	panelConfigName       = "00-novapanel-starter-panel.conf"
+	legacyPanelConfigName = "novapanel-starter-panel.conf"
+)
+
+// migratePanelConfig moves an exact, owned legacy config in one operation.
+// Call only with the host lock held and after validating the Nginx directory.
+func (host *runtimeHost) migratePanelConfig(dir string) error {
+	old := configChange{path: filepath.Join(dir, legacyPanelConfigName)}
+	content, err := old.current()
+	if err != nil || content == "" {
+		return err
+	}
+	if content != host.renderPanel() {
+		return fmt.Errorf("unmanaged configuration at %s: %w", old.path, control.ErrConflict)
+	}
+
+	next := filepath.Join(dir, panelConfigName)
+	if err := unix.Renameat2(unix.AT_FDCWD, old.path, unix.AT_FDCWD, next, unix.RENAME_NOREPLACE); err != nil {
+		if errors.Is(err, unix.EEXIST) {
+			return fmt.Errorf("both panel configuration paths exist: %w", control.ErrConflict)
+		}
+		return fmt.Errorf("move NovaPanel Nginx configuration: %w", err)
+	}
+	return syncDir(dir)
+}
+
 func (host *runtimeHost) configurePanel(ctx context.Context) error {
-	change := configChange{path: filepath.Join(nginxDir, "novapanel-starter-panel.conf"), after: host.renderPanel()}
+	change := configChange{path: filepath.Join(nginxDir, panelConfigName), after: host.renderPanel()}
 	current, err := change.current()
 	if err != nil {
 		return err
